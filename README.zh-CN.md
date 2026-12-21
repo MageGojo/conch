@@ -1,346 +1,108 @@
 # Conch
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [下载](https://github.com/MageGojo/conch/releases) · [桌面操作指南](desktop/README.md) · [构建说明](docs/BUILD.md) · [MIT 许可证](LICENSE)
 
-Conch 是一个用 Rust 写的 SSH 客户端。一个 `r-shell` 二进制就能管理已保存的连接、
-执行远程命令、打开交互式 shell、用 SFTP 传文件,以及打印一份系统状态快照。
+[![测试状态](https://github.com/MageGojo/conch/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/MageGojo/conch/actions/workflows/test.yml)
 
-它还内置一个可选的 MCP 服务器,让 AI 助手(Cursor、Claude 以及其他 MCP 客户端)
-通过一条持久的 SSH 会话来操作服务器,而不必每一步都重新起一个 `ssh` 进程。
+Conch 是适用于 macOS、Windows 和 Linux 的原生 SSH 客户端。在同一个窗口里可以操作终端、查看主机负载、浏览远端目录和上传文件。桌面应用和命令行工具 `r-shell` 共用 Rust 核心与本机连接资料。
 
-另外还有一个桌面应用 —— 基于同一套 Rust 核心、用 NSH 0.10 TSX + GPUI Kit Fast 做界面 —— 带标签页终端、
-文件浏览器和实时监控。
+![Conch 终端工作区：左侧是主机监控，右侧是交互终端、独立命令输入框和远端文件目录](docs/gui/screenshots/terminal-workspace.png)
 
-<p align="center">
-  <a href="https://github.com/MageGojo/conch/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/MageGojo/conch?label=download&sort=semver"></a>
-  <a href="https://github.com/MageGojo/conch/actions/workflows/release.yml"><img alt="发布构建" src="https://img.shields.io/github/actions/workflow/status/MageGojo/conch/release.yml?label=release%20build"></a>
-  <img alt="平台" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-blue">
-  <img alt="语言" src="https://img.shields.io/badge/built%20with-Rust-orange?logo=rust">
-  <a href="#许可证"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
-</p>
+图中已连接一台隔离的演示服务器。底部输入框里的 `du -sh src` 仍是草稿，没有发给服务器。**全新安装时连接列表为空，MCP 和 ACP 均未启动。** 截图里的主机和文件仅用于演示。
 
-## 截图
+## 下载与启动
 
-<p align="center">
-  <img src="docs/gui/screenshots/conch-connections.png" alt="Conch 连接主页" width="900"><br>
-  <em>连接主页 —— 已保存的主机按分组排列,并内置一张「本机监控」卡片。</em>
-</p>
+**桌面版：** 在 [Releases](https://github.com/MageGojo/conch/releases) 选择适合系统的文件。macOS 解压桌面版 ZIP，将 Conch 移到“应用程序”；Windows 可使用安装器，或完整解压便携版 ZIP 后启动。各版本提供的安装包不同。本页介绍 `main` 分支，如果下载的版本与截图不同，请从源码运行。
 
-<p align="center">
-  <img src="docs/gui/screenshots/conch-command-blocks.png" alt="Conch 命令块终端" width="900"><br>
-  <em>命令块终端 —— 每条命令与它的输出各成一块,带退出码、耗时,工作目录在块之间持续保持。</em>
-</p>
-
-<p align="center">
-  <img src="docs/gui/screenshots/conch-monitor.png" alt="Conch 实时监控" width="900"><br>
-  <em>实时监控 —— CPU、内存、磁盘与网络,实时走势图。</em>
-</p>
-
-## 目录
-
-- [截图](#截图)
-- [功能](#功能)
-- [安装](#安装)
-- [快速上手](#快速上手)
-- [命令](#命令)
-- [MCP 服务器](#mcp-服务器)
-- [认证](#认证)
-- [配置](#配置)
-- [安全](#安全)
-- [开发](#开发)
-- [项目结构](#项目结构)
-- [许可证](#许可证)
-
-## 功能
-
-| 命令 | 说明 |
-| --- | --- |
-| `connections` | 增删改查已保存的主机 |
-| `exec` | 在远程主机上执行单条命令 |
-| `shell` | 打开交互式 PTY shell |
-| `ls` | 列出远程目录 |
-| `upload` / `download` | 通过 SFTP、FTP 或显式 FTPS 传文件 |
-| `git` | 通过已保存的 SSH 连接访问 Git 仓库 |
-| `service` | 查看连接命令，按需检测或部署单个服务端组件 |
-| `stats` | 一次性的 CPU / 内存 / 磁盘 / 网络快照 |
-| `mcp` | 启动本地 MCP 服务器 |
-
-桌面与命令行共用 SSH / ADB 连接资料。目录优先走 SFTP，资源监控按平台采集。桌面支持连接拓扑、命令块及交互 PTY，支持本机回环端口转发和主动开启的 OpenSSH 远程办公。升级前请阅读[旧数据迁移、恢复及访问授权](docs/SECURITY_SCOPE.md)。
-
-### 连接、仪表盘与文件上传
-
-连接页在图标栏右侧直接显示分组卡片。点击组名可展开或收起本组，也可以「全部收起」或「全部展开」。顶部可搜索连接、主机和分组；清空搜索会恢复之前的折叠状态。点「仪表盘」进入整页画布，拖动本机或任意服务器可保存位置；拖动空白处平移，右下角显示缩略图。点「返回连接列表」恢复卡片。右键分组可新增连接、新建组、重命名或删除组。删除组只将其中的连接移入「未分组」。
-
-「终端」默认打开交互式 Shell。左侧是主机和资源信息，右上是会话标签和终端，右下可切换「文件 / 命令」。拖动分隔条调整高度，点击右侧箭头折叠。交互模式下可用目录树或路径栏切换文件夹；命令块返回的新工作目录会同步到文件区。把文件或文件夹拖入远端文件区，核对目标和数量后确认上传。主导航不再单列「文件」，完整文件管理器仍可从文件区的「…」或连接卡片打开。
-
-文件页支持 SFTP、FTP、显式 FTPS 和本机文件选择。FTP 不加密传输；优先使用 SFTP 或 FTPS。Git 使用已保存的 SSH 认证和系统 Git，填写仓库路径即可查看分支、克隆、快进拉取、查看本机状态或推送已提交的 HEAD。
+**源码版：** 安装 Rust stable、Go 1.26 或更高版本，以及[对应系统的编译工具](docs/BUILD.md)。Go 用于编译内置服务端，即使只编译 CLI 也需要。桌面界面随程序一起编译，不需要浏览器或 Node.js 运行时。
 
 ```sh
-r-shell connections add --protocol ftps --name files --host example.invalid --username deploy
-r-shell ls -c files --json
-r-shell git -c <SSH_ID> refs --remote team/project.git
-r-shell git -c <SSH_ID> push --local <ABSOLUTE_REPO> --remote team/project.git --branch main --confirm
-```
-
-### 服务端按需安装与连接命令
-
-右键连接选「服务与连接命令」，或在文件、Git 页面打开「服务与命令」。预览和复制命令不联网。「检测服务」使用选中的 SSH 连接，已有可用服务不重复安装。以下命令只预览或检测：
-
-```bash
-r-shell service -c YOUR_PROFILE ssh
-r-shell service -c YOUR_PROFILE sftp --check
-r-shell service -c YOUR_PROFILE git --repo project.git --check
-r-shell service -c YOUR_PROFILE ftp --check
-```
-
-桌面端和 CLI 均内置 Linux x86_64、ARM64 的 SFTP、FTP、Git 独立服务端。核对主机、架构、大小和摘要后点击「上传并部署」，或执行检测返回的 `--install PLAN_SHA256`。仅通过 SSH 上传所选程序并校验，远端无需软件源、sudo 或额外运行时。已有系统服务可以继续使用，也可以改用内置版。新建裸仓库单独确认。
-
-再次检测后可「一键卸载」，命令行也会显示 `--uninstall PLAN_SHA256` 命令。仅移除匹配的内置程序和记录，不删除仓库或上传文件，不卸载系统服务。
-
-临时 FTP 使用普通 SSH 账号。安装后点击「启动隧道」或运行 `r-shell service -c YOUR_PROFILE ftp --start`，单独设置本次口令。仅共享远端 ~/Conch-FTP 目录。本机 FTP 客户端以被动模式访问 127.0.0.1:2121，用户名 conch。在面板停止或在启动终端按 Ctrl+C 会关闭对应隧道，保留上传文件。详见[运行范围和清理](docs/SECURITY_SCOPE.md)。
-
-## 安装
-
-### 桌面应用
-
-预编译的桌面版在
-[releases 页面](https://github.com/MageGojo/conch/releases/latest)。运行时已经打包好,
-不用再装别的东西。
-
-| 平台 | 文件 |
-| --- | --- |
-| Windows x64(安装器) | `Conch-windows-x64-setup.exe` |
-| Windows x64(免安装) | `Conch-windows-x64.zip` |
-| macOS | `Conch-macos.zip` |
-
-目前还没做代码签名。macOS 首次打开时右键 `Conch.app` → **打开**;Windows 上如果
-SmartScreen 拦截,点 **更多信息 → 仍要运行**。
-
-### 命令行版(CLI)
-
-| 平台 | 文件 |
-| --- | --- |
-| macOS(Apple Silicon) | `r-shell-macos-apple-silicon.dmg` |
-| macOS(Intel) | `r-shell-macos-intel.dmg` |
-| Windows x64 | `r-shell-windows-x64-installer.exe` |
-
-macOS 上挂载 DMG,把二进制拷到 `PATH` 目录:
-
-```bash
-sudo cp /Volumes/Conch/r-shell /usr/local/bin/r-shell
-sudo chmod +x /usr/local/bin/r-shell
-xattr -dr com.apple.quarantine /usr/local/bin/r-shell   # 清除 Gatekeeper 隔离标记
-r-shell --version
-```
-
-Windows 上运行安装器(它会把 `r-shell` 加进 `PATH`),然后开一个新终端。
-
-### 源码编译
-
-构建机需要 Rust 和 Cargo([rustup.rs](https://rustup.rs))、Go 1.26+。不需要 OpenSSL 或 libssh ——
-Conch 用的是纯 Rust 的 `russh`。
-
-```bash
 git clone https://github.com/MageGojo/conch.git
 cd conch
-cargo build --locked --release -p r-shell
-sudo install -m 0755 target/release/r-shell /usr/local/bin/r-shell
+cargo run --locked -p conch-desktop
 ```
 
-不想安装,也可以直接用 Cargo 运行:
+只需要命令行时，执行 `cargo build --locked --release -p r-shell`，再运行 `./target/release/r-shell --help`。Windows 的输出文件是 `target\release\r-shell.exe`。下文假设 `r-shell` 已加入 PATH。
 
-```bash
-cargo run --manifest-path cli/Cargo.toml -- <命令> [选项]
-```
+## 第一次连接
 
-## 快速上手
+1. 在「连接」页点击「添加连接」，选择 SSH，填写主机和用户名，选择密码、私钥或 SSH Agent。首次连接请向管理员核对主机指纹。
+2. 点击「连接」打开会话。**点击上方终端**可直接输入按键，适合密码提示、Shell 补全和全屏程序。
+3. **点击下方输入框**可先在本地编辑命令。按回车才整行发送一次，按 Esc 返回终端但不发送草稿。不同会话分别保留草稿。
+4. 在下方「文件」面板选中远端目录，拖入文件或文件夹，核对目标和数量后确认上传。拖动分隔条可以调整高度，点右侧箭头可以收起面板。
 
-```bash
-# 保存一个连接
-r-shell connections add --name prod --host 203.0.113.10 --username deploy \
-  --auth publickey --key-path ~/.ssh/id_ed25519
-
-# 使用它
-r-shell connections list
-r-shell exec -c prod -- uptime
-r-shell shell -c prod
-r-shell upload   -c prod ./app.tar.gz /tmp/app.tar.gz
-r-shell download -c prod /tmp/app.tar.gz ./app-copy.tar.gz
-```
-
-每个需要连主机的命令都接受一个目标:要么是已保存的连接(`-c <id|名称>`),要么直接
-内联给出连接信息。如果需要密码但没提供,会提示你输入(不回显)。
-
-通用目标参数(`exec`、`shell`、`ls`、`upload`、`download`、`stats` 都支持):
-
-| 参数 | 别名 | 说明 | 默认值 |
-| --- | --- | --- | --- |
-| `--connection <id\|名称>` | `-c` | 使用已保存的连接 | — |
-| `--host <主机>` | | 临时主机(IP 或主机名) | — |
-| `--user <用户>` | `-u` | 临时 SSH 用户名 | — |
-| `--port <端口>` | `-p` | 临时 SSH 端口 | `22` |
-| `--password <密码>` | | 临时密码(更推荐用提示输入) | — |
-| `--key-path <路径>` | | 私钥路径 | — |
-| `--passphrase <口令>` | | 加密密钥的口令 | — |
-| `--insecure` | | 跳过主机密钥校验 | `false` |
-
-## 命令
-
-任何时候都可以用 `r-shell --help` 或 `r-shell <命令> --help` 查看完整选项。
-
-### connections
-
-已保存的连接存放在本地 `workspace.sqlite3`(见 [配置](#配置))。
-
-```bash
-r-shell connections list [--json]
-
-r-shell connections add \
-  --name prod --host 203.0.113.10 --username deploy --port 22 \
-  --auth publickey --key-path ~/.ssh/id_ed25519 \
-  --folder Work --description "生产环境 Web 服务器"
-
-r-shell connections update <id> --port 2222 --folder Staging
-r-shell connections remove <id>
-```
-
-必填:`--name`、`--host`、`--username`。`--auth` 取 `password` 或 `publickey`
-(默认 `password`);`--port` 默认 `22`;`--folder` 默认 `All Connections`。
-`update` 接受一个连接 id,再加上要修改的字段。
-
-### exec
-
-执行单条命令并打印输出。`--` 之后的内容原样发给主机。
-
-```bash
-r-shell exec -c prod -- uname -a
-r-shell exec -c prod -- "ls -la /var/www && df -h"
-r-shell exec --host 203.0.113.10 --user deploy -- systemctl status nginx
-```
-
-### shell
-
-raw 模式下的完整交互式 PTY(支持 vim、htop、less 等)。会话卡住时按 `Ctrl-]`
-可强制退出本地循环。
-
-```bash
-r-shell shell -c prod
-```
-
-### ls
-
-```bash
-r-shell ls -c prod /var/log
-r-shell ls -c prod /var/log --json
-r-shell ls -c prod              # 默认 home 目录
-```
-
-输出列:类型(`DIR`/`FILE`/`LNK`)、权限、大小、修改时间、名称。
-
-### upload / download
-
-支持 SFTP、FTP 和显式 FTPS，SSH 传输支持 `--resume`。
-
-```bash
-r-shell upload   -c prod ./local.tar.gz /tmp/remote.tar.gz
-r-shell download -c prod /tmp/remote.log ./local.log
-```
-
-### stats
-
-按平台采集并打印快照，可加 `--json`。
-
-```bash
-r-shell stats -c prod
-```
-
-```text
-OS:      Linux 6.1.0
-Uptime:  12d 4h 31m
-CPU:     7.4%  (8 cores, load 0.42)
-Memory:  61.2%  (4.9/7.8 GB)
-Disk:    40.0%  (3.8/9.5 GB)
-Network: down 1.5 KB/s  up 320 B/s
-```
-
-### mcp
-
-## MCP 服务器
-
-桌面底部常驻 MCP 开关，点击旁边的状态文字可进入「MCP 服务」。页头的启停按钮不随服务信息收起。「设置」中的随应用启动选项独立于当前服务开关。打开「操作记录 → 本次调用 → 详情」可查看客户端、目标、工具、耗时、请求参数与结果预览。独立 CLI 或 stdio 进程只有审计摘要。
-
-**ACP 服务由外部 AI 调用 Conch**，不再从 Conch 启动 AI。点底部「ACP」，选择连接并授权，启动后点「复制接入配置」，粘到支持 [ACP v1](https://agentclientprotocol.com/protocol/v1/transports) 的本机客户端自定义 Agent 设置。配置含临时令牌，请勿提交或公开。
-
-外部客户端发送 `/connections`、`/open <连接 ID>`、`/stats <会话 ID>`。发送 `/tools` 查看可用工具。也可用一条 JSON 文本 `{"tool":"ssh_sessions_list","arguments":{}}`。命令行适配器为 `r-shell acp --stdio`，通过环境变量 `CONCH_ACP_TOKEN` 使用本次授权。
-
-用 `r-shell mcp --stdio --allow <连接ID> --minutes 30` 开放限时只读巡检。默认不开放任何主机。通过 ssh_session_open 建立会话后调用 ssh_stats 获取结构化快照。仅在需要时指定读目录、写入、管理或执行权限。写入与命令必须本地逐次批准。
-
-HTTP 模式通过安全环境提供 CONCH_MCP_TOKEN，客户端使用 Bearer 认证；桌面启动时生成本次专用令牌。兼容旧版及新版协议，--stateless 仅接受新版。详见[权限与撤销](docs/SECURITY_SCOPE.md)。
-
-## 认证
-
-- **密码** —— `--auth password` 配 `--password`,或省略它,在连接时提示输入。
-- **公钥** —— `--auth publickey` 配 `--key-path`(加密密钥再加 `--passphrase`)。
-  `~/` 开头的路径会被展开。
-
-主机密钥按 `~/.ssh/known_hosts` 校验,采用首次信任(TOFU):首次连接记录密钥,后续连接
-必须一致。不一致会中止连接(可能是中间人攻击),需要先删掉 `known_hosts` 里对应那行。
-`--insecure` 会完全跳过这项检查 —— 只建议用于临时或本地测试主机。
-
-## 配置
-
-旧版 JSON 仍可直接读取；首次写入或主动迁移时加密备份原文件，密码与私钥口令进入系统凭据库。元数据存放位置：
-
-| 系统 | 路径 |
+| 连接分组 | 实时仪表盘 |
 | --- | --- |
-| macOS | `~/Library/Application Support/r-shell/workspace.sqlite3` |
-| Linux | `~/.local/share/r-shell/workspace.sqlite3` |
-| Windows | `%LOCALAPPDATA%\r-shell\workspace.sqlite3` |
+| [![按分组显示 SSH 和 FTPS 连接](docs/gui/screenshots/conch-connections.png)](docs/gui/screenshots/conch-connections.png) | [![可拖动节点、查看会话状态和小地图的连接拓扑](docs/gui/screenshots/connection-dashboard.png)](docs/gui/screenshots/connection-dashboard.png) |
+| 可按主机或分组搜索，右键移动连接、重命名分组。 | 可切换「会话」和「全部」。拖动节点后，位置会保存在本机。 |
 
-在 Unix 上,这个文件及其目录以仅属主权限创建(`0600` / `0700`)。
+需要逐条查看输出、退出码和耗时时，可切换到「命令块」。命令块返回的新工作目录会同步到文件区；交互终端不会解析你输入的 `cd`，请通过目录树或路径栏切换目录。详见[桌面操作指南](desktop/README.md)。
 
-## 安全
+## 命令行示例
 
-- 主机密钥按 `known_hosts` 校验(首次信任);密钥变更会中止连接,除非传 `--insecure`。
-- 密码、私钥、口令绝不被打印,也不会由 MCP 调用返回 —— 列表响应只暴露
-  `has_password` / `has_private_key_path`。
-- 密码提示不回显。
-- `workspace.sqlite3` 在 Unix 上仅属主可读写。
-- MCP 服务器只绑定 localhost,拒绝非回环的 `Host`/`Origin`(防 DNS 重绑定与跨域访问)。
+将 `dev.example.test` 和 `demo` 替换成自己的主机和账号。以下示例使用已有的 SSH Agent。连接重名时，用连接 ID 代替名称。
 
-## 开发
-
-运行 `cargo run --locked -p conch-desktop` 启动原生桌面版，Cargo 会编译并嵌入 TSX。
-[独立构建与恢复](docs/BUILD.md) 介绍如何在本目录缓存依赖、离线编译和验证两个程序。
-MCP 的 stdio 和 Streamable HTTP 入口支持 2026-07-28 无状态请求及旧版初始化握手。
-
-根目录的 `package.json` 是对 Cargo 的薄封装:
-
-```bash
-pnpm dev      # cargo run -- --help
-pnpm check    # cargo check
-pnpm test     # cargo test
-pnpm build    # cargo build
-pnpm fmt      # cargo fmt
+```sh
+r-shell connections add --name dev --host dev.example.test --username demo --auth agent
+r-shell connections list --json
+r-shell exec -c dev --json uname -s
+r-shell stats -c dev --json
+r-shell shell -c dev
 ```
 
-也可以直接用 Cargo,加上 `--manifest-path cli/Cargo.toml`。版本号通过
-`pnpm version:patch|minor|major` 升级,会同步更新 `package.json`、三个包的清单、
-`Cargo.lock` 和 `CHANGELOG.md`。
-
-## 项目结构
-
-```text
-conch/
-├── cli/         # r-shell:CLI + MCP 服务器(Rust)
-├── core/        # 共享的 SSH / MCP 核心库
-├── desktop/     # 桌面应用(NSH 0.10 TSX + GPUI Kit Fast 界面 + Rust 核心)
-├── packaging/   # macOS .dmg 与 Windows 安装器脚本
-├── scripts/     # 构建、打包和版本管理
-└── .github/     # CI:测试与发布构建
+```sh
+r-shell ls -c dev --json /home/demo/app
+r-shell upload -c dev ./demo.txt /home/demo/app/demo.txt
+r-shell download -c dev /home/demo/app/demo.txt ./copy.txt
+r-shell git -c dev refs --remote team/project.git
 ```
 
-## 许可证
+| 任务 | 操作 |
+| --- | --- |
+| 导入 OpenSSH 配置 | 用 `r-shell connections import-openssh ~/.ssh/config` 预览，核对后加 `--approve` 和返回的摘要再执行。 |
+| 断点续传 | SSH 上传和下载支持 `--resume`，继续前先校验已传输部分。 |
+| 操作 Git 仓库 | 本机需安装 Git。远端填仓库路径，不填带凭据的 URL。克隆、拉取和推送需加 `--confirm`。 |
+| 本地端口转发 | `r-shell forward -c dev --listen 8080 --destination 127.0.0.1 --destination-port 80` 只在本机回环地址监听，Ctrl+C 停止。 |
+| 远程办公 | `r-shell office --help` 查看如何为当前账号临时开启仅限公钥的 OpenSSH 服务。提供终端与文件访问，不是屏幕共享。 |
+| 管理 Android 设备 | 选择 ADB，使用已授权的设备。桌面安装包内置 adb；自行编译时也可以使用本机已有的 adb。 |
 
-MIT,见 [LICENSE](LICENSE)。由 [极数本源 ApiZero](https://apizero.cn/) 团队维护,
-欢迎在 [GitHub](https://github.com/MageGojo/conch) 提 issue 和 PR。
+### 通过 SSH 按需部署服务
+
+SFTP 和 Git 使用 SSH 认证。FTP 和显式 FTPS 连接只提供文件操作，跨网络传输建议使用 FTPS。如果 Linux 服务器缺少相应服务，可以用已保存的 SSH 连接检查：
+
+```sh
+r-shell service -c dev ssh
+r-shell service -c dev sftp --check
+r-shell service -c dev git --repo project.git --check
+r-shell service -c dev ftp --check
+```
+
+第一条在本机预览连接命令，其余命令会连接服务器检查环境，但不会安装。核对计划后再执行返回的安装或卸载命令。Conch 通过 SSH 只上传所选的 Linux x86-64 或 ARM64 可执行文件，不需要服务器的软件源或 sudo，也不会代装 SSH。
+
+SFTP 和 Git 通过 SSH 按需运行。临时 FTP 需要非 root 账号，使用独立临时口令，只共享 `~/Conch-FTP`。卸载已校验的组件会保留文件和仓库。详见[运行条件与清理范围](docs/SECURITY_SCOPE.md)。
+
+## 让外部 AI 客户端调用 Conch
+
+Conch 提供工具，不会主动启动 AI 模型。**选中连接不等于授权。** MCP、ACP 分别授权，双方的访问权限和有效期相互独立。
+
+- **MCP：** 支持启动 stdio 服务的本机客户端可以使用下方示例。授权对象为已保存的 `dev`，有效期 30 分钟，不开放执行命令或写文件。命令行启动 Streamable HTTP 时，通过密钥管理器提供独立的 `CONCH_MCP_TOKEN`，默认地址为 `http://127.0.0.1:9123/mcp`。
+- **ACP：** 在桌面端「ACP 服务」中选择并授权连接，启动服务，将适配器配置复制到受信任的本机客户端。外部客户端启动 `r-shell acp --stdio` 或桌面包内的适配器。配置含临时凭据，请勿公开。可先调用 `/connections`，再使用 `/open <id>` 和 `/stats <session_id>`。
+
+```json
+{
+  "mcpServers": {
+    "conch": {
+      "command": "r-shell",
+      "args": ["mcp", "--stdio", "--client", "local", "--allow", "dev", "--minutes", "30"]
+    }
+  }
+}
+```
+
+开放目录读写、命令执行或连接管理前，请先查看[授权与调用记录](desktop/README.md#external-clients)。
+
+## 本机数据与升级
+
+连接资料使用 SQLite，口令由系统凭据库管理。程序可以直接读取旧版 `workspace.json`。首次编辑或运行 `r-shell connections migrate` 前，**备份原文件并保留系统凭据库**。只复制数据库不能迁移口令。请勿公开恢复文件、服务令牌、私钥或含有真实主机信息的截图。
+
+[存储、迁移与权限说明](docs/SECURITY_SCOPE.md) · [构建和打包脚本](scripts/README.md) · [持续集成](.github/workflows/test.yml) · [报告问题](https://github.com/MageGojo/conch/issues)
