@@ -1,3 +1,5 @@
+[workspace]
+
 [package]
 name = "rust_lib_r_shell_desktop"
 version = "0.1.0"
@@ -9,7 +11,7 @@ crate-type = ["cdylib", "staticlib"]
 [dependencies]
 flutter_rust_bridge = "=2.12.0"
 r-shell-core = { path = "../../core" }
-tokio = { workspace = true }
+tokio = { version = "1", features = ["full"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

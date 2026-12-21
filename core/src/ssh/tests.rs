@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod tests {
+mod transport_tests {
     use crate::ssh::{AuthMethod, SshClient, SshConfig};
     use std::sync::Arc;
     use tokio::sync::RwLock;
@@ -18,6 +18,7 @@ mod tests {
             auth_method: AuthMethod::Password {
                 password: TEST_PASSWORD.to_string(),
             },
+            jump: None,
             insecure: true,
         }
     }
@@ -96,6 +97,7 @@ mod tests {
             auth_method: AuthMethod::Password {
                 password: "wrongpassword".to_string(),
             },
+            jump: None,
             insecure: true,
         };
 
@@ -170,14 +172,15 @@ mod tests {
 
 #[cfg(test)]
 mod key_loading_tests {
-    use russh_keys::{decode_secret_key, encode_pkcs8_pem, key::KeyPair};
+    use russh::keys::{Algorithm, PrivateKey, decode_secret_key, encode_pkcs8_pem};
     use std::io::Write;
     use tempfile::NamedTempFile;
 
     /// Generate a fresh Ed25519 key pair and return its PKCS#8 PEM encoding as a
     /// `String` with Unix (`\n`) line endings.
     fn generate_pem_lf() -> String {
-        let key = KeyPair::generate_ed25519().expect("Ed25519 generation must succeed");
+        let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519)
+            .expect("Ed25519 generation must succeed");
         let mut buf = Vec::new();
         encode_pkcs8_pem(&key, &mut buf).expect("PEM encoding must succeed");
         String::from_utf8(buf).expect("PEM is valid UTF-8")
@@ -252,6 +255,7 @@ mod key_loading_tests {
                 key_path: "/nonexistent/path/id_rsa".to_string(),
                 passphrase: None,
             },
+            jump: None,
             insecure: true,
         };
 
@@ -341,11 +345,11 @@ mod key_loading_tests {
     /// Replication of the tilde-expansion logic from `SshClient::connect` so it
     /// can be tested independently without constructing a full `SshConfig`.
     fn expand_tilde(key_path: &str) -> String {
-        if key_path.starts_with("~/") || key_path.starts_with("~\\") {
-            if let Some(home) = dirs::home_dir() {
-                let home_str = home.to_string_lossy();
-                return key_path.replacen('~', &home_str, 1);
-            }
+        if (key_path.starts_with("~/") || key_path.starts_with("~\\"))
+            && let Some(home) = dirs::home_dir()
+        {
+            let home_str = home.to_string_lossy();
+            return key_path.replacen('~', &home_str, 1);
         }
         key_path.to_string()
     }

@@ -1,9 +1,18 @@
+mod access;
+pub mod acp;
+mod activity;
+mod gate;
+pub use access::{Grant, new_token};
+pub use activity::{Activity, audit_history, preview_text};
 use axum::{
     Router,
     body::Body,
     http::{
         HeaderName, HeaderValue, Method, Request, StatusCode,
-        header::{ACCEPT, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN, HOST, ORIGIN},
+        header::{
+            ACCEPT, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+            ACCESS_CONTROL_ALLOW_ORIGIN, HOST, ORIGIN,
+        },
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -11,7 +20,7 @@ use axum::{
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, Implementation, ServerCapabilities, ServerInfo},
+    model::{CallToolResult, Implementation, ProtocolVersion, ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -20,17 +29,21 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     result::Result as StdResult,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::model::SavedConnection;
-use crate::native_backend::{AuthMethod, NativeConnectionManager, SshConfig};
-use crate::storage;
+use crate::native_backend::{
+    AuthMethod, SshConfig,
+    session::{Sessions, Target},
+};
+use crate::{connections, storage};
 
 pub const MCP_PORT: u16 = 9123;
 pub const MCP_ENDPOINT_PATH: &str = "/mcp";
@@ -38,41 +51,59 @@ pub const MCP_ENDPOINT: &str = "http://127.0.0.1:9123/mcp";
 
 static MCP_SERVER_RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Bridge between the MCP HTTP handlers and the locally persisted workspace.
-///
-/// Connection-management tool calls operate directly on the persisted
-/// `workspace.json`, guarded by a mutex so concurrent MCP requests serialize
-/// their read-modify-write cycles.
-///
-/// The bridge also owns a long-lived [`NativeConnectionManager`] so that
-/// `ssh_session_*` tools can keep an SSH connection alive across many tool
-/// calls. This is the key to persistence: open a session once, then run
-/// commands / read / write files repeatedly without a fresh TCP+SSH handshake
-/// each time (which both wastes time and looks like an attack to the server).
-#[derive(Default)]
-pub struct McpBridge {
-    lock: Mutex<()>,
-    manager: Arc<NativeConnectionManager>,
+/// Only MCP transport state changes. Open SSH connections remain process-local.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpMode {
+    #[default]
+    Compatible,
+    Stateless,
 }
 
+pub fn latest_protocol() -> &'static str {
+    static VERSION: ProtocolVersion = ProtocolVersion::LATEST;
+    VERSION.as_str()
+}
+
+/// Each bridge owns one client grant, its approval queue and its own live session pool.
+pub struct McpBridge {
+    mode: McpMode,
+    access: access::Access,
+    activity: Option<Activity>,
+    sessions: Sessions,
+}
 impl McpBridge {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
+        Self::with_mode(McpMode::Compatible)
     }
-
+    pub fn with_mode(mode: McpMode) -> Arc<Self> {
+        Self::for_client(mode, Grant::default(), new_token(), false).expect("valid empty grant")
+    }
+    async fn maintain(&self) {
+        loop {
+            tokio::select! {
+                _=self.access.revoked.cancelled()=>break,
+                _=tokio::time::sleep_until(self.access.until.into())=>break,
+                _=tokio::time::sleep(std::time::Duration::from_secs(5))=>self.sweep().await,
+            }
+        }
+        self.revoke();
+        self.sweep().await;
+    }
     fn auth_method_label(auth_method: &SshAuthMethod) -> &'static str {
         match auth_method {
+            SshAuthMethod::Agent => "agent",
             SshAuthMethod::Password => "password",
             SshAuthMethod::PublicKey => "publickey",
         }
     }
 
     fn list_connections(&self) -> StdResult<Value, String> {
-        let _guard = self.lock.lock().map_err(|_| "bridge lock poisoned")?;
-        let workspace = storage::load_workspace();
+        let workspace = storage::load_workspace().map_err(|e| e.to_string())?;
         let connections = workspace
             .connections
             .iter()
+            .filter(|c| self.access.allowed(&workspace, c))
             .map(SavedConnection::sanitized)
             .collect::<Vec<_>>();
         Ok(json!({ "connections": connections }))
@@ -86,131 +117,36 @@ impl McpBridge {
     fn create_connection(&self, params: CreateSshConnectionParams) -> StdResult<Value, String> {
         let built = build_connection_from_mcp(params)?;
 
-        let _guard = self.lock.lock().map_err(|_| "bridge lock poisoned")?;
-        let mut workspace = storage::load_workspace();
-        workspace.connections.push(built.clone());
-        workspace.active_connection_id = Some(built.id.clone());
-        storage::save_workspace(&workspace).map_err(|error| error.to_string())?;
-
-        Ok(json!({ "connection": built.sanitized() }))
+        let saved = storage::insert(built).map_err(|e| e.to_string())?;
+        Ok(json!({"connection":saved.sanitized()}))
     }
 
-    fn update_connection(&self, params: UpdateSshConnectionParams) -> StdResult<Value, String> {
-        let _guard = self.lock.lock().map_err(|_| "bridge lock poisoned")?;
-        let mut workspace = storage::load_workspace();
-        let Some(connection) = workspace
-            .connections
-            .iter_mut()
-            .find(|connection| connection.id == params.connection_id)
-        else {
-            return Err(format!(
-                "SSH connection not found: {}",
-                params.connection_id
-            ));
+    fn update_connection(&self, p: UpdateSshConnectionParams) -> StdResult<Value, String> {
+        let patch = connections::ConnectionPatch {
+            name: p.name,
+            host: p.host,
+            username: p.username,
+            port: p.port,
+            auth_method: p
+                .auth_method
+                .as_ref()
+                .map(|v| Self::auth_method_label(v).to_owned()),
+            password: p.password,
+            private_key_path: p.private_key_path,
+            passphrase: p.passphrase,
+            folder: p.folder,
+            tags: p.tags,
+            description: p.description,
+            ..Default::default()
         };
-
-        if let Some(name) = params.name.map(|value| value.trim().to_string()) {
-            if !name.is_empty() {
-                connection.name = name;
-            }
-        }
-        if let Some(host) = params.host.map(|value| value.trim().to_string()) {
-            if !host.is_empty() {
-                connection.host = host;
-            }
-        }
-        if let Some(username) = params.username.map(|value| value.trim().to_string()) {
-            if !username.is_empty() {
-                connection.username = username;
-            }
-        }
-        if let Some(port) = params.port {
-            if port == 0 {
-                return Err("port must be greater than 0".to_string());
-            }
-            connection.port = port;
-        }
-        if let Some(auth_method) = params.auth_method {
-            connection.auth_method = Self::auth_method_label(&auth_method).to_string();
-        }
-        if let Some(password) = params.password {
-            connection.password = if password.is_empty() {
-                None
-            } else {
-                Some(password)
-            };
-        }
-        if let Some(private_key_path) = params.private_key_path {
-            connection.private_key_path = if private_key_path.is_empty() {
-                None
-            } else {
-                Some(private_key_path)
-            };
-        }
-        if let Some(passphrase) = params.passphrase {
-            connection.passphrase = if passphrase.is_empty() {
-                None
-            } else {
-                Some(passphrase)
-            };
-        }
-        if let Some(folder) = params.folder.map(|value| value.trim().to_string()) {
-            if !folder.is_empty() {
-                connection.folder = folder;
-            }
-        }
-        if let Some(tags) = params.tags {
-            connection.tags = tags;
-        }
-        if let Some(description) = params.description {
-            connection.description = description;
-        }
-
-        let updated = connection.clone();
-        storage::save_workspace(&workspace).map_err(|error| error.to_string())?;
-
-        Ok(json!({ "connection": updated.sanitized() }))
+        let updated = connections::update(&p.connection_id, patch).map_err(|e| e.to_string())?;
+        Ok(json!({"connection":updated.sanitized()}))
     }
 
-    fn delete_connection(&self, params: DeleteSshConnectionParams) -> StdResult<Value, String> {
-        let _guard = self.lock.lock().map_err(|_| "bridge lock poisoned")?;
-        let mut workspace = storage::load_workspace();
-        let Some(index) = workspace
-            .connections
-            .iter()
-            .position(|connection| connection.id == params.connection_id)
-        else {
-            return Err(format!(
-                "SSH connection not found: {}",
-                params.connection_id
-            ));
-        };
-
-        let removed = workspace.connections.remove(index);
-        let mut closed_tabs: Vec<String> = Vec::new();
-        if params.close_open_tabs {
-            closed_tabs = workspace
-                .tabs
-                .iter()
-                .filter(|tab| tab.connection_id == removed.id)
-                .map(|tab| tab.id.clone())
-                .collect();
-            workspace.tabs.retain(|tab| tab.connection_id != removed.id);
-        }
-
-        if workspace.active_connection_id.as_deref() == Some(removed.id.as_str()) {
-            workspace.active_connection_id = workspace
-                .connections
-                .first()
-                .map(|connection| connection.id.clone());
-        }
-        storage::save_workspace(&workspace).map_err(|error| error.to_string())?;
-
-        Ok(json!({
-            "connection": removed.sanitized(),
-            "closed_tabs": closed_tabs,
-            "open_tabs_preserved": !params.close_open_tabs,
-        }))
+    fn delete_connection(&self, p: DeleteSshConnectionParams) -> StdResult<Value, String> {
+        let removed = connections::remove(&p.connection_id).map_err(|e| e.to_string())?;
+        Ok(json!({"connection":removed.sanitized(),"closed_tabs":[],
+            "open_tabs_preserved":!p.close_open_tabs}))
     }
 
     fn dispatch(&self, tool: &str, params: Value) -> StdResult<Value, String> {
@@ -226,7 +162,7 @@ impl McpBridge {
 
     // -- Persistent session tools -------------------------------------------
     //
-    // These keep one SSH connection alive inside `self.manager`, keyed by a
+    // These keep one SSH connection alive inside `self.sessions`, keyed by a
     // `session_id`, so subsequent exec/read/write calls reuse the same socket.
 
     /// Build an [`SshConfig`] for `ssh_session_open`, resolving either a saved
@@ -242,73 +178,22 @@ impl McpBridge {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())
         {
-            let _guard = self.lock.lock().map_err(|_| "bridge lock poisoned")?;
-            let workspace = storage::load_workspace();
-            let connection = workspace
-                .connections
-                .iter()
-                .find(|connection| connection.id == reference || connection.name == reference)
-                .ok_or_else(|| format!("saved connection not found: {reference}"))?;
-
-            let auth_method = match SavedConnection::normalize_auth_method(&connection.auth_method)
-            {
-                "publickey" => {
-                    let key_path = params
-                        .private_key_path
-                        .clone()
-                        .or_else(|| connection.private_key_path.clone())
-                        .filter(|value| !value.trim().is_empty())
-                        .ok_or_else(|| {
-                            format!("private key path required for {}", connection.name)
-                        })?;
-                    AuthMethod::PublicKey {
-                        key_path,
-                        passphrase: params
-                            .passphrase
-                            .clone()
-                            .or_else(|| connection.passphrase.clone()),
-                    }
-                }
-                _ => {
-                    let password = params
-                        .password
-                        .clone()
-                        .or_else(|| connection.password.clone())
-                        .filter(|value| !value.is_empty())
-                        .ok_or_else(|| {
-                            format!(
-                                "no password available for {}; pass `password` to ssh_session_open \
-                                 or store one on the connection",
-                                connection.name
-                            )
-                        })?;
-                    AuthMethod::Password { password }
-                }
-            };
-
-            let mut profile = crate::ios_ssh::ExecProfile::from_connection(connection);
-            apply_session_profile_overrides(&mut profile, params);
-            // Prefer an explicit password override for elevate as well.
-            if let Some(pass) = params
-                .password
-                .clone()
-                .filter(|value| !value.is_empty())
-            {
-                profile.elevate_password = Some(pass);
+            let connection = &connections::resolve(reference).map_err(|e| e.to_string())?;
+            let mut saved = connection.clone();
+            if params.password.is_some() {
+                saved.password = params.password.clone();
             }
-
-            let session_id = connection.id.clone();
-            return Ok((
-                session_id,
-                SshConfig {
-                    host: connection.host.clone(),
-                    port: connection.port,
-                    username: connection.username.clone(),
-                    auth_method,
-                    insecure: params.insecure,
-                },
-                profile,
-            ));
+            if params.private_key_path.is_some() {
+                saved.private_key_path = params.private_key_path.clone();
+            }
+            if params.passphrase.is_some() {
+                saved.passphrase = params.passphrase.clone();
+            }
+            let config = connections::build_ssh_config(&saved, params.insecure)
+                .map_err(|e| e.to_string())?;
+            let mut profile = crate::ios_ssh::ExecProfile::from_connection(&saved);
+            apply_session_profile_overrides(&mut profile, params);
+            return Ok((saved.id, config, profile));
         }
 
         // Ad-hoc target.
@@ -369,6 +254,7 @@ impl McpBridge {
                 port,
                 username,
                 auth_method,
+                jump: None,
                 insecure: params.insecure,
             },
             profile,
@@ -376,6 +262,27 @@ impl McpBridge {
     }
 
     async fn open_session(&self, params: OpenSessionParams) -> StdResult<Value, String> {
+        if let Some(reference) = params
+            .connection
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            let workspace = storage::load_workspace().map_err(|e| e.to_string())?;
+            let c = connections::select(&workspace.connections, reference, true)
+                .map_err(|e| e.to_string())?;
+            if c.protocol.eq_ignore_ascii_case("adb") {
+                let target = Target::Adb(format!("{}:{}", c.host, c.port));
+                let reused = self
+                    .sessions
+                    .open(&c.id, target, params.reconnect)
+                    .await
+                    .map_err(|e| format!("ADB: {e:#}"))?;
+                return Ok(
+                    json!({"session_id":c.id,"host":c.host,"port":c.port,"protocol":"ADB","reused":reused,"open_sessions":self.sessions.ids().await}),
+                );
+            }
+        }
         let (session_id, config, profile) = self.resolve_open_config(&params)?;
         let host = config.host.clone();
         let port = config.port;
@@ -383,18 +290,11 @@ impl McpBridge {
         let ios = profile.ios;
         let elevate = profile.elevate.as_str();
 
-        let reused = self.manager.has_connection(&session_id).await && !params.reconnect;
-        if !reused {
-            self.manager
-                .create_connection_with_profile(session_id.clone(), config, Some(profile))
-                .await
-                .map_err(|error| format!("failed to open SSH session: {error:#}"))?;
-        } else if profile.needs_wrap() || params.platform.is_some() || params.elevate.is_some() {
-            // Allow updating the exec profile on a reused session (e.g. flip elevate).
-            self.manager
-                .set_exec_profile(&session_id, Some(profile))
-                .await;
-        }
+        let reused = self
+            .sessions
+            .open(&session_id, Target::Ssh(config, profile), params.reconnect)
+            .await
+            .map_err(|error| format!("failed to open SSH session: {error:#}"))?;
 
         Ok(json!({
             "session_id": session_id,
@@ -404,7 +304,7 @@ impl McpBridge {
             "reused": reused,
             "ios": ios,
             "elevate": elevate,
-            "open_sessions": self.manager.list_connection_ids().await,
+            "open_sessions": self.sessions.ids().await,
         }))
     }
 
@@ -413,28 +313,37 @@ impl McpBridge {
         if command.is_empty() {
             return Err("`command` must not be empty".to_string());
         }
-        self.ensure_session(&params.session_id).await?;
         let output = self
-            .manager
-            .execute_command(&params.session_id, command)
+            .sessions
+            .run(&params.session_id, false, |manager| {
+                let id = &params.session_id;
+
+                async move { manager.execute_result(id, command).await }
+            })
             .await
             .map_err(|error| format!("command failed: {error:#}"))?;
-        Ok(json!({
-            "session_id": params.session_id,
-            "command": command,
-            "output": output,
-        }))
+        let mut answer = serde_json::to_value(&output).map_err(|e| e.to_string())?;
+        answer["session_id"] = json!(params.session_id);
+        answer["output"] = json!(output.stdout);
+        answer["success"] = json!(output.success());
+        Ok(answer)
     }
 
     async fn session_read_file(&self, params: SessionReadFileParams) -> StdResult<Value, String> {
-        self.ensure_session(&params.session_id).await?;
         let bytes = self
-            .manager
-            .read_file_to_memory(&params.session_id, &params.path)
+            .sessions
+            .run(&params.session_id, true, |manager| {
+                let id = &params.session_id;
+                let path = &params.path;
+                async move {
+                    let path = self.scoped(&manager, id, path, false).await?;
+                    manager.read_file_to_memory(id, &path).await
+                }
+            })
             .await
             .map_err(|error| format!("read failed: {error:#}"))?;
 
-        match String::from_utf8(bytes.clone()) {
+        match String::from_utf8(bytes) {
             Ok(content) => Ok(json!({
                 "session_id": params.session_id,
                 "path": params.path,
@@ -442,18 +351,17 @@ impl McpBridge {
                 "size": content.len(),
                 "content": content,
             })),
-            Err(_) => Ok(json!({
+            Err(binary) => Ok(json!({
                 "session_id": params.session_id,
                 "path": params.path,
                 "encoding": "base64",
-                "size": bytes.len(),
-                "content_base64": base64_encode(&bytes),
+                "size": binary.as_bytes().len(),
+                "content_base64": base64_encode(binary.as_bytes()),
             })),
         }
     }
 
     async fn session_write_file(&self, params: SessionWriteFileParams) -> StdResult<Value, String> {
-        self.ensure_session(&params.session_id).await?;
         let data: Vec<u8> = match (&params.content, &params.content_base64) {
             (Some(_), Some(_)) => {
                 return Err("provide only one of `content` or `content_base64`".to_string());
@@ -464,8 +372,16 @@ impl McpBridge {
         };
 
         let written = self
-            .manager
-            .write_file_from_bytes(&params.session_id, &params.path, &data)
+            .sessions
+            .run(&params.session_id, false, |manager| {
+                let id = &params.session_id;
+                let path = &params.path;
+                let data = &data;
+                async move {
+                    let path = self.scoped(&manager, id, path, true).await?;
+                    manager.write_file_from_bytes(id, &path, data).await
+                }
+            })
             .await
             .map_err(|error| format!("write failed: {error:#}"))?;
         Ok(json!({
@@ -476,15 +392,21 @@ impl McpBridge {
     }
 
     async fn session_list_dir(&self, params: SessionListDirParams) -> StdResult<Value, String> {
-        self.ensure_session(&params.session_id).await?;
         let path = if params.path.trim().is_empty() {
             "."
         } else {
             params.path.trim()
         };
         let entries = self
-            .manager
-            .list_directory(&params.session_id, path)
+            .sessions
+            .run(&params.session_id, true, |manager| {
+                let id = &params.session_id;
+
+                async move {
+                    let path = self.scoped(&manager, id, path, false).await?;
+                    manager.sftp_list(id, &path).await
+                }
+            })
             .await
             .map_err(|error| format!("list failed: {error:#}"))?;
         let entries: Vec<Value> = entries
@@ -492,10 +414,10 @@ impl McpBridge {
             .map(|entry| {
                 json!({
                     "name": entry.name,
-                    "kind": entry.kind.label(),
+                    "kind": if entry.is_symlink {"LINK"} else if entry.is_dir {"DIR"} else {"FILE"},
                     "permissions": entry.permissions,
-                    "size": entry.size,
-                    "modified": entry.modified,
+                    "size": entry.size.to_string(),
+                    "modified": entry.modified_unix.to_string(),
                 })
             })
             .collect();
@@ -507,38 +429,23 @@ impl McpBridge {
     }
 
     async fn list_sessions(&self) -> StdResult<Value, String> {
-        Ok(json!({ "open_sessions": self.manager.list_connection_ids().await }))
+        Ok(json!({ "open_sessions": self.sessions.ids().await }))
     }
 
     async fn close_session(&self, params: CloseSessionParams) -> StdResult<Value, String> {
-        let existed = self.manager.has_connection(&params.session_id).await;
-        if existed {
-            self.manager
-                .close_connection(&params.session_id)
-                .await
-                .map_err(|error| format!("failed to close session: {error:#}"))?;
-        }
+        let existed = self.sessions.close(&params.session_id).await;
         Ok(json!({
             "session_id": params.session_id,
             "closed": existed,
-            "open_sessions": self.manager.list_connection_ids().await,
+            "open_sessions": self.sessions.ids().await,
         }))
-    }
-
-    async fn ensure_session(&self, session_id: &str) -> StdResult<(), String> {
-        if self.manager.has_connection(session_id).await {
-            Ok(())
-        } else {
-            Err(format!(
-                "no open session '{session_id}'. Open one first with ssh_session_open."
-            ))
-        }
     }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SshAuthMethod {
+    Agent,
     Password,
     #[serde(rename = "publickey")]
     PublicKey,
@@ -591,7 +498,9 @@ pub struct CreateSshConnectionParams {
 }
 
 /// Apply iOS / Android OpenSSH (or ADB) presets and build a [`SavedConnection`].
-fn build_connection_from_mcp(params: CreateSshConnectionParams) -> StdResult<SavedConnection, String> {
+fn build_connection_from_mcp(
+    params: CreateSshConnectionParams,
+) -> StdResult<SavedConnection, String> {
     let host = params.host.trim().to_string();
     if host.is_empty() {
         return Err("host is required".to_string());
@@ -617,7 +526,7 @@ fn build_connection_from_mcp(params: CreateSshConnectionParams) -> StdResult<Sav
     let mut port = params.port;
     let mut folder = params.folder.trim().to_string();
     let mut tags = params.tags;
-    let mut password = params.password.filter(|v| !v.is_empty());
+    let password = params.password.filter(|v| !v.is_empty());
     let private_key_path = params.private_key_path.filter(|v| !v.is_empty());
     let passphrase = params.passphrase.filter(|v| !v.is_empty());
     let mut description = params.description.unwrap_or_default();
@@ -641,9 +550,6 @@ fn build_connection_from_mcp(params: CreateSshConnectionParams) -> StdResult<Sav
         }
         if folder.is_empty() || folder == "All Connections" {
             folder = "iOS".into();
-        }
-        if password.is_none() && private_key_path.is_none() {
-            password = Some("alpine".into());
         }
         if description.is_empty() {
             description = "iOS jailbreak OpenSSH".into();
@@ -691,9 +597,7 @@ fn build_connection_from_mcp(params: CreateSshConnectionParams) -> StdResult<Sav
             "su" | "sudo" => push_tag_unique(&mut tags, &format!("elevate:{e}")),
             "none" | "" => {}
             other => {
-                return Err(format!(
-                    "elevate must be none|su|sudo, got '{other}'"
-                ));
+                return Err(format!("elevate must be none|su|sudo, got '{other}'"));
             }
         }
     }
@@ -709,6 +613,7 @@ fn build_connection_from_mcp(params: CreateSshConnectionParams) -> StdResult<Sav
     }
 
     let auth_method = match params.auth_method {
+        Some(SshAuthMethod::Agent) => "agent".into(),
         Some(SshAuthMethod::PublicKey) => "publickey".into(),
         Some(SshAuthMethod::Password) => "password".into(),
         None if private_key_path.is_some() => "publickey".into(),
@@ -717,6 +622,8 @@ fn build_connection_from_mcp(params: CreateSshConnectionParams) -> StdResult<Sav
 
     Ok(SavedConnection {
         id: SavedConnection::new_id(),
+        vault_ref: None,
+        stored_password: false,
         name,
         host,
         port,
@@ -893,20 +800,42 @@ pub struct CloseSessionParams {
 #[derive(Clone)]
 pub struct RShellMcpServer {
     bridge: Arc<McpBridge>,
-    #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
 
 impl RShellMcpServer {
     pub fn new(bridge: Arc<McpBridge>) -> Self {
+        let mut tool_router = Self::tool_router();
+        for tool in tool_router.list_all() {
+            if !bridge.access.tool(&tool.name) {
+                tool_router.remove_route(&tool.name);
+            }
+        }
         Self {
             bridge,
-            tool_router: Self::tool_router(),
+            tool_router,
         }
     }
 
+    /// Render exactly the enabled tools, without binding a port or loading credentials.
+    pub fn tool_catalog() -> Vec<(String, String)> {
+        Self::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|tool| {
+                (
+                    tool.name.into_owned(),
+                    tool.description.unwrap_or_default().into_owned(),
+                )
+            })
+            .collect()
+    }
+
     async fn forward(&self, tool: &str, params: Value) -> CallToolResult {
-        Self::into_result(self.bridge.dispatch(tool, params))
+        match self.bridge.invoke(tool, params).await {
+            Ok(v) if v["success"] == false => CallToolResult::structured_error(v),
+            value => Self::into_result(value.map_err(|e| e.to_string())),
+        }
     }
 
     /// Convert a bridge result into an MCP `CallToolResult`.
@@ -981,75 +910,77 @@ impl RShellMcpServer {
     }
 
     #[tool(
-        description = "Open (or reuse) a persistent SSH session that stays connected across calls. \
-                       Returns a session_id for ssh_exec / ssh_read_file / ssh_write_file / ssh_list_dir. \
-                       Use saved `connection` (id|name) or ad-hoc host/username. For jailbreak iOS set \
-                       platform=ios (PATH inject) and elevate=su|sudo when logged in as mobile. Android \
-                       OpenSSH/dropbear is plain SSH — prefer a saved connection with platform=android."
+        description = "Open a granted connection by ID or unique name. Host-key checks are required."
     )]
     async fn ssh_session_open(
         &self,
         Parameters(params): Parameters<OpenSessionParams>,
     ) -> CallToolResult {
-        Self::into_result(self.bridge.open_session(params).await)
+        self.forward("ssh_session_open", json!(params)).await
     }
-
     #[tool(
-        description = "Run a command on an already-open SSH session (reuses the connection, no \
-                       reconnect). Requires a session_id from ssh_session_open."
+        description = "Execute after single-use local approval; never automatically replay an unknown outcome."
     )]
     async fn ssh_exec(&self, Parameters(params): Parameters<SessionExecParams>) -> CallToolResult {
-        Self::into_result(self.bridge.session_exec(params).await)
+        self.forward("ssh_exec", json!(params)).await
     }
-
-    #[tool(
-        description = "Read a remote file over an open SSH session. Returns UTF-8 text when \
-                       possible, otherwise base64. Ideal for editing a file without reconnecting."
-    )]
+    #[tool(description = "Read a bounded file within the authorized remote directory.")]
     async fn ssh_read_file(
         &self,
         Parameters(params): Parameters<SessionReadFileParams>,
     ) -> CallToolResult {
-        Self::into_result(self.bridge.session_read_file(params).await)
+        self.forward("ssh_read_file", json!(params)).await
     }
-
     #[tool(
-        description = "Write/overwrite a remote file over an open SSH session. Provide `content` \
-                       for text or `content_base64` for binary. No reconnect needed."
+        description = "Create or replace a file under the granted directory after local approval."
     )]
     async fn ssh_write_file(
         &self,
         Parameters(params): Parameters<SessionWriteFileParams>,
     ) -> CallToolResult {
-        Self::into_result(self.bridge.session_write_file(params).await)
+        self.forward("ssh_write_file", json!(params)).await
     }
-
-    #[tool(description = "List a remote directory over an open SSH session (Linux hosts).")]
+    #[tool(description = "List a directory under the granted root.")]
     async fn ssh_list_dir(
         &self,
         Parameters(params): Parameters<SessionListDirParams>,
     ) -> CallToolResult {
-        Self::into_result(self.bridge.session_list_dir(params).await)
+        self.forward("ssh_list_dir", json!(params)).await
     }
-
-    #[tool(description = "List the session ids that currently have a live SSH connection open.")]
+    #[tool(
+        description = "Sample structured CPU, memory, volume and network usage on the granted session."
+    )]
+    async fn ssh_stats(
+        &self,
+        Parameters(params): Parameters<CloseSessionParams>,
+    ) -> CallToolResult {
+        self.forward("ssh_stats", json!(params)).await
+    }
+    #[tool(description = "List open sessions scoped to this client.")]
     async fn ssh_sessions_list(&self) -> CallToolResult {
-        Self::into_result(self.bridge.list_sessions().await)
+        self.forward("ssh_sessions_list", json!({})).await
     }
-
-    #[tool(description = "Close a persistent SSH session opened with ssh_session_open.")]
+    #[tool(description = "Close an authorized session.")]
     async fn ssh_session_close(
         &self,
         Parameters(params): Parameters<CloseSessionParams>,
     ) -> CallToolResult {
-        Self::into_result(self.bridge.close_session(params).await)
+        self.forward("ssh_session_close", json!(params)).await
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for RShellMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        const CURRENT: &[ProtocolVersion] = &[ProtocolVersion::LATEST];
+        Cow::Borrowed(match self.bridge.mode {
+            McpMode::Compatible => ProtocolVersion::KNOWN_VERSIONS,
+            McpMode::Stateless => CURRENT,
+        })
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
             .with_instructions(
                 "R-Shell MCP server. Manage saved SSH connections, and open persistent SSH \
@@ -1061,14 +992,50 @@ impl ServerHandler for RShellMcpServer {
 }
 
 pub async fn start_mcp_server(bridge: Arc<McpBridge>) -> anyhow::Result<()> {
-    let bind_address = format!("127.0.0.1:{MCP_PORT}");
-    let cancellation_token = CancellationToken::new();
+    start_mcp_on_port(bridge, MCP_PORT).await
+}
+
+pub async fn start_mcp_on_port(bridge: Arc<McpBridge>, port: u16) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    serve_mcp(bridge, listener, CancellationToken::new()).await
+}
+
+/// The desktop owns the stop token. Keep the transport on loopback even
+/// when the caller supplies an already-bound listener.
+async fn authenticate_http(
+    axum::extract::State(bridge): axum::extract::State<Arc<McpBridge>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if !req
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| bridge.access.authentic(v))
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    next.run(req).await
+}
+pub async fn serve_mcp(
+    bridge: Arc<McpBridge>,
+    listener: tokio::net::TcpListener,
+    cancellation_token: CancellationToken,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        listener.local_addr()?.ip().is_loopback(),
+        "MCP requires loopback"
+    );
+    let strict = bridge.mode == McpMode::Stateless;
     let service_bridge = bridge.clone();
 
     let service = StreamableHttpService::new(
         move || Ok(RShellMcpServer::new(service_bridge.clone())),
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default()
+            .with_legacy_session_mode(!strict)
+            .with_stateless_protocol_metadata_required(strict)
+            .with_json_response(strict)
             .with_cancellation_token(cancellation_token.child_token()),
     );
 
@@ -1076,17 +1043,35 @@ pub async fn start_mcp_server(bridge: Arc<McpBridge>) -> anyhow::Result<()> {
     //   validate_local_origin → cursor_cors_pna → normalize_mcp_accept → service
     // Origin/Host guard outermost; CORS/PNA next so Cursor's Chromium preflight
     // gets Private-Network headers; Accept rewrite innermost before rmcp.
-    let router = Router::new()
-        .nest_service(MCP_ENDPOINT_PATH, service)
-        .layer(middleware::from_fn(normalize_mcp_accept))
+    let mut router = Router::new().nest_service(MCP_ENDPOINT_PATH, service);
+    // Do not synthesize omitted headers in strict mode.
+    if !strict {
+        router = router.layer(middleware::from_fn(normalize_mcp_accept));
+    }
+    let router = router
+        .layer(middleware::from_fn_with_state(
+            bridge.clone(),
+            authenticate_http,
+        ))
         .layer(middleware::from_fn(cursor_cors_pna))
         .layer(middleware::from_fn(validate_local_origin));
 
-    let listener = tokio::net::TcpListener::bind(&bind_address).await?;
     MCP_SERVER_RUNNING.store(true, Ordering::SeqCst);
-    eprintln!("Conch MCP server listening on {MCP_ENDPOINT}");
+    eprintln!(
+        "Conch MCP server listening on http://{}{MCP_ENDPOINT_PATH}",
+        listener.local_addr()?
+    );
 
-    if let Err(error) = axum::serve(listener, router).await {
+    let termination = bridge.clone();
+    if let Err(error) = axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _=cancellation_token.cancelled()=>{termination.revoke();termination.sweep().await;}
+                _=termination.maintain()=>{}
+            }
+        })
+        .await
+    {
         MCP_SERVER_RUNNING.store(false, Ordering::SeqCst);
         return Err(error.into());
     }
@@ -1107,9 +1092,12 @@ pub async fn start_mcp_server(bridge: Arc<McpBridge>) -> anyhow::Result<()> {
 pub async fn start_mcp_stdio(bridge: Arc<McpBridge>) -> anyhow::Result<()> {
     use rmcp::{ServiceExt, transport::stdio};
 
-    let server = RShellMcpServer::new(bridge);
+    let server = RShellMcpServer::new(bridge.clone());
     let running = server.serve(stdio()).await?;
-    let _reason = running.waiting().await?;
+    tokio::select! {
+        _=bridge.maintain()=>{},
+        result=running.waiting()=>{result?;bridge.revoke();bridge.sweep().await;}
+    }
     Ok(())
 }
 
@@ -1137,10 +1125,10 @@ async fn normalize_mcp_accept(mut request: Request<Body>, next: Next) -> Respons
         .get(ACCEPT)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    if accept_needs_rewrite(accept) {
-        if let Ok(value) = HeaderValue::from_str(REQUIRED) {
-            request.headers_mut().insert(ACCEPT, value);
-        }
+    if accept_needs_rewrite(accept)
+        && let Ok(value) = HeaderValue::from_str(REQUIRED)
+    {
+        request.headers_mut().insert(ACCEPT, value);
     }
     next.run(request).await
 }
@@ -1178,10 +1166,10 @@ async fn cursor_cors_pna(request: Request<Body>, next: Next) -> Response {
 fn apply_cors_pna_headers(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {
     // Reflect an already-validated Origin (guard sits outside this layer). When
     // Origin is absent (CLI / curl), skip ACAO — those clients do not need CORS.
-    if let Some(origin) = origin {
-        if let Ok(value) = HeaderValue::from_str(origin) {
-            headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
-        }
+    if let Some(origin) = origin
+        && let Ok(value) = HeaderValue::from_str(origin)
+    {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value);
     }
 
     headers.insert(
@@ -1191,8 +1179,12 @@ fn apply_cors_pna_headers(headers: &mut axum::http::HeaderMap, origin: Option<&s
     headers.insert(
         ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static(
-            "content-type, accept, mcp-session-id, mcp-protocol-version, last-event-id",
+            "authorization, content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, last-event-id",
         ),
+    );
+    headers.insert(
+        HeaderName::from_static("access-control-expose-headers"),
+        HeaderValue::from_static("mcp-session-id, mcp-protocol-version"),
     );
     // Chrome Private Network Access (PNA) / Local Network Access.
     headers.insert(
@@ -1231,10 +1223,10 @@ async fn validate_local_origin(request: Request<Body>, next: Next) -> Response {
     }
 
     // 2. If Origin is present it must be loopback. `null` and cross-site are out.
-    if let Some(origin) = request.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !is_allowed_local_origin(origin) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
+    if let Some(origin) = request.headers().get(ORIGIN).and_then(|v| v.to_str().ok())
+        && !is_allowed_local_origin(origin)
+    {
+        return StatusCode::FORBIDDEN.into_response();
     }
 
     next.run(request).await
@@ -1424,7 +1416,9 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         apply_cors_pna_headers(&mut headers, Some("vscode-file://vscode-app"));
         assert_eq!(
-            headers.get(ACCESS_CONTROL_ALLOW_ORIGIN).and_then(|v| v.to_str().ok()),
+            headers
+                .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
             Some("vscode-file://vscode-app")
         );
         assert_eq!(

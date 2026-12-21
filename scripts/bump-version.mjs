@@ -2,7 +2,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import { execFileSync } from 'child_process';
 import readline from 'readline';
 
 const colors = {
@@ -30,9 +31,10 @@ if (!['major', 'minor', 'patch'].includes(bumpType)) {
   process.exit(1);
 }
 
-const rootDir = process.cwd();
+const rootDir = fileURLToPath(new URL('../', import.meta.url));
 const packageJsonPath = path.join(rootDir, 'package.json');
-const cargoTomlPath = path.join(rootDir, 'cli', 'Cargo.toml');
+const manifests = ['cli/Cargo.toml', 'core/Cargo.toml', 'desktop/Cargo.toml'];
+const files = ['package.json', ...manifests, 'Cargo.lock'];
 const changelogPath = path.join(rootDir, 'CHANGELOG.md');
 
 const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
@@ -64,18 +66,14 @@ rl.question(`Bump version from ${currentVersion} to ${newVersion}? (y/n) `, (ans
     packageJson.version = newVersion;
     fs.writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
 
-    let cargoToml = fs.readFileSync(cargoTomlPath, 'utf8');
-    cargoToml = cargoToml.replace(/^version = ".*"$/m, `version = "${newVersion}"`);
-    fs.writeFileSync(cargoTomlPath, cargoToml);
-
-    try {
-      execSync('cargo check --quiet', {
-        cwd: path.join(rootDir, 'cli'),
-        stdio: 'ignore',
-      });
-    } catch {
-      log.warn('Cargo check failed while updating lockfile; inspect manually before release.');
+    for (const manifest of manifests) {
+      const file = path.join(rootDir, manifest);
+      const toml = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, toml.replace(/^version = ".*"$/m, `version = "${newVersion}"`));
     }
+
+    // Refresh the workspace lockfile. Never commit a failed check.
+    execFileSync('cargo', ['check', '--workspace', '--quiet'], { cwd: rootDir, stdio: 'inherit' });
 
     if (!skipChangelog && fs.existsSync(changelogPath)) {
       const today = new Date().toISOString().split('T')[0];
@@ -85,19 +83,18 @@ rl.question(`Bump version from ${currentVersion} to ${newVersion}? (y/n) `, (ans
         changelogPath,
         changelog.replace(/(## \[Unreleased\][^\n]*\n)/, `$1${section}\n`),
       );
+      files.push('CHANGELOG.md');
       log.warn('Update CHANGELOG.md with real release notes before committing.');
     }
 
     if (!noCommit) {
-      execSync('git add package.json cli/Cargo.toml cli/Cargo.lock');
-      if (!skipChangelog && fs.existsSync(changelogPath)) {
-        execSync('git add CHANGELOG.md');
-      }
-      execSync(`git commit -m "chore: bump version to ${newVersion}"`);
+      const options = { cwd: rootDir, stdio: 'inherit' };
+      execFileSync('git', ['add', '--', ...files], options);
+      execFileSync('git', ['commit', '-m', `chore: bump version to ${newVersion}`, '--only', '--', ...files], options);
       log.success(`Version bumped to ${newVersion} and committed.`);
     } else {
       log.success(`Version bumped to ${newVersion}.`);
-      log.warn('Files modified but not committed: package.json, cli/Cargo.toml, cli/Cargo.lock');
+      log.warn(`Files modified but not committed: ${files.join(', ')}`);
     }
   } catch (error) {
     log.error(`Version bump failed: ${error.message}`);

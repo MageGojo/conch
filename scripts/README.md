@@ -1,50 +1,11 @@
-# Scripts
+# Conch build scripts
 
-Utility scripts for the R-Shell CLI.
+Use `python3 scripts/build.py --test` for a workspace release with an isolated Cargo cache, or add
+`--offline` after the first build. See [build and recovery](../docs/BUILD.md).
 
-## Root Commands
-
-The root `package.json` is only a thin wrapper around Cargo:
-
-```bash
-pnpm dev          # cargo run
-pnpm run check   # cargo check
-pnpm test        # cargo test
-pnpm run build   # cargo build
-pnpm run fmt     # cargo fmt
-```
-
-All commands target `cli/Cargo.toml`.
-
-## Version Bumping
-
-Recommended:
-
-```bash
-pnpm run version:patch
-pnpm run version:minor
-pnpm run version:major
-```
-
-Direct usage:
-
-```bash
-node scripts/bump-version.mjs patch
-node scripts/bump-version.mjs minor --no-commit
-node scripts/bump-version.mjs major --skip-changelog
-```
-
-The bash variant is also available:
-
-```bash
-./scripts/bump-version.sh patch
-```
-
-Version bump scripts update:
-
-- `package.json`
-- `cli/Cargo.toml`
-- `cli/Cargo.lock`
-- `CHANGELOG.md`, unless `--skip-changelog` is passed
-
-Use `--no-commit` to update files without creating a commit.
+- `scripts/check_mcp.py <r-shell>`: exercise current and legacy MCP over stdio and HTTP on an ephemeral port.
+- `scripts/build_mac.sh` and `scripts/build_win.ps1`: native release packaging with adb.
+- `scripts/gen_icons.py`: optional Pillow-based export from the checked-in square master.
+- `node scripts/bump-version.mjs patch --no-commit`: update package.json, CLI, core, native desktop and the root Cargo.lock.
+  The shell wrapper uses the same implementation. Replace patch with minor or major as needed; use
+  `--skip-changelog` to leave the changelog untouched.

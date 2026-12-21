@@ -3,7 +3,7 @@
 //! Core modules (`ssh`, `native_backend`, `model`, `storage`, `monitor`, `mcp`)
 //! are exposed through a `clap`-based command-line interface:
 //!
-//! - `connections` — manage saved SSH connections in `workspace.json`
+//! - `connections` — manage saved SSH connections in the shared workspace
 //! - `exec`        — run a single remote command
 //! - `shell`       — open an interactive PTY shell
 //! - `ls`          — list a remote directory
@@ -11,9 +11,10 @@
 //! - `stats`       — snapshot remote system resource usage
 //! - `mcp`         — run the local MCP server
 
+mod service;
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
@@ -34,7 +35,29 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Manage saved SSH connections (stored in workspace.json).
+    /// Expose Conch as an Agent Client Protocol agent to an external client.
+    Acp {
+        #[arg(long, required = true)]
+        stdio: bool,
+    },
+    /// Show connection commands, check or provision one remote service.
+    Service(service::Options),
+    /// Git over a saved SSH connection. Mutating actions require --confirm.
+    Git {
+        #[arg(short = 'c', long)]
+        connection: String,
+        #[arg(value_parser=["refs","status","clone","pull","push"])]
+        action: String,
+        #[arg(long, default_value = "")]
+        local: String,
+        #[arg(long, default_value = "")]
+        remote: String,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Manage saved SSH connections.
     #[command(subcommand)]
     Connections(ConnectionsCommand),
 
@@ -54,7 +77,33 @@ enum Command {
     Download(DownloadArgs),
 
     /// Print a one-shot snapshot of remote system resource usage.
-    Stats(TargetArgs),
+    Stats {
+        #[command(flatten)]
+        target: TargetArgs,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forward a loopback port to a destination reached from an SSH host.
+    Forward {
+        #[command(flatten)]
+        target: TargetArgs,
+        #[arg(long, default_value_t = 0)]
+        listen: u16,
+        #[arg(long, default_value = "127.0.0.1")]
+        destination: String,
+        #[arg(long)]
+        destination_port: u16,
+    },
+
+    /// Run a temporary, key-only OpenSSH server for the current account (Ctrl-C to stop).
+    Office {
+        /// Explicit local LAN, VPN or loopback address, including unprivileged port.
+        #[arg(long, default_value = "127.0.0.1:2222")]
+        listen: std::net::SocketAddr,
+        /// Path to the client computer's PUBLIC key (.pub), never a private key.
+        #[arg(long)]
+        client_public_key: std::path::PathBuf,
+    },
 
     /// Run the local MCP server.
     ///
@@ -65,13 +114,52 @@ enum Command {
 
 #[derive(Args, Debug)]
 struct McpArgs {
+    /// Local client alias for audit entries.
+    #[arg(long, default_value = "local")]
+    client: String,
+    /// Authorized saved connection ID or unique name (repeatable). No targets by default.
+    #[arg(long = "allow")]
+    targets: Vec<String>,
+    /// Optional absolute remote root for file reads and listings.
+    #[arg(long)]
+    read_root: Option<String>,
+    /// Offer exec, still requiring interactive local approval per request.
+    #[arg(long)]
+    allow_exec: bool,
+    /// Offer file writes under --read-root, subject to local approval.
+    #[arg(long, requires = "read_root")]
+    allow_write: bool,
+    #[arg(long)]
+    allow_manage: bool,
+    #[arg(long)]
+    allow_adhoc: bool,
+    #[arg(long, default_value_t = 30)]
+    minutes: u64,
     /// Serve MCP over stdio JSON-RPC (recommended for Cursor mcp.json `command`).
     #[arg(long)]
     stdio: bool,
+    /// Only accept the latest MCP revision (per-request metadata, no initialize).
+    #[arg(long)]
+    stateless: bool,
+    /// Loopback HTTP port (0 lets the OS choose a free port).
+    #[arg(long, conflicts_with = "stdio")]
+    port: Option<u16>,
 }
 
 #[derive(Subcommand, Debug)]
 enum ConnectionsCommand {
+    /// Preview static SSH profiles, then repeat with --approve <digest> to insert them atomically.
+    ImportOpenssh {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Migrate legacy data and seal the original in a verified recovery archive.
+    Migrate,
+    /// Recover the exact pre-migration JSON (contains secrets) to a NEW file.
+    RecoverOriginal { output: std::path::PathBuf },
     /// List all saved connections.
     List(ListArgs),
     /// Add a new saved connection.
@@ -91,6 +179,10 @@ struct ListArgs {
 
 #[derive(Args, Debug)]
 struct AddArgs {
+    #[arg(long,default_value="ssh",value_parser=["ssh","sftp","git","ftp","ftps","adb"])]
+    protocol: String,
+    #[arg(long)]
+    jump: Option<String>,
     /// Display name for the connection.
     #[arg(long)]
     name: String,
@@ -100,9 +192,9 @@ struct AddArgs {
     /// SSH username.
     #[arg(long)]
     username: String,
-    /// SSH port.
-    #[arg(long, default_value_t = 22)]
-    port: u16,
+    /// Defaults to 22 (SSH/SFTP/Git), 21 (FTP/explicit FTPS), 5555 (ADB).
+    #[arg(long)]
+    port: Option<u16>,
     /// Authentication method.
     #[arg(long, value_enum, default_value_t = AuthKind::Password)]
     auth: AuthKind,
@@ -159,12 +251,19 @@ struct RemoveArgs {
 enum AuthKind {
     Password,
     Publickey,
+    Agent,
 }
 
 /// Flags shared by every command that needs to reach a remote host. A target is
 /// either a saved connection (by id or name) or an ad-hoc `--host`/`--user`.
 #[derive(Args, Debug, Clone)]
 struct TargetArgs {
+    /// Authenticate through the local SSH agent.
+    #[arg(long,conflicts_with_all=["key_path","password"])]
+    agent: bool,
+    /// Saved SSH gateway (name or ID).
+    #[arg(long)]
+    jump: Option<String>,
     /// Saved connection id or name to use.
     #[arg(long, short = 'c')]
     connection: Option<String>,
@@ -195,6 +294,8 @@ struct TargetArgs {
 
 #[derive(Args, Debug)]
 struct ExecArgs {
+    #[arg(long)]
+    json: bool,
     #[command(flatten)]
     target: TargetArgs,
     /// The command to run on the remote host.
@@ -216,6 +317,9 @@ struct LsArgs {
 
 #[derive(Args, Debug)]
 struct UploadArgs {
+    /// Resume a verified .conch-part SSH transfer.
+    #[arg(long)]
+    resume: bool,
     #[command(flatten)]
     target: TargetArgs,
     /// Local file to upload.
@@ -226,6 +330,9 @@ struct UploadArgs {
 
 #[derive(Args, Debug)]
 struct DownloadArgs {
+    /// Resume a verified .conch-part SSH transfer.
+    #[arg(long)]
+    resume: bool,
     #[command(flatten)]
     target: TargetArgs,
     /// Remote file to download.
@@ -234,24 +341,95 @@ struct DownloadArgs {
     local_path: String,
 }
 
+#[derive(Debug)]
+struct Exit(i32);
+impl std::fmt::Display for Exit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "remote status {}", self.0)
+    }
+}
+impl std::error::Error for Exit {}
 fn main() {
     if let Err(error) = run() {
+        if let Some(exit) = error.downcast_ref::<Exit>() {
+            std::process::exit(exit.0)
+        }
         eprintln!("error: {error:#}");
         std::process::exit(1);
     }
 }
 
 fn run() -> Result<()> {
+    if let Some(result) = r_shell_core::git::transport_mode() {
+        return result;
+    }
     let cli = Cli::parse();
 
     match cli.command {
+        Command::Acp { stdio: _ } => mcp::acp::stdio(),
+        Command::Service(options) => block_on(service::run(options)),
+        Command::Git {
+            connection,
+            action,
+            local,
+            remote,
+            branch,
+            confirm,
+        } => block_on(async move {
+            if !confirm && !matches!(action.as_str(), "status" | "refs") {
+                bail!("confirm Git changes with --confirm")
+            }
+            let catalog = storage::load_workspace()?;
+            let c = connections::select(&catalog.connections, &connection, true)?;
+            println!(
+                "{}",
+                r_shell_core::git::run(&c.id, &action, &local, &remote, &branch).await?
+            );
+            Ok(())
+        }),
         Command::Connections(cmd) => run_connections(cmd),
         Command::Exec(args) => block_on(cmd_exec(args)),
         Command::Shell(target) => block_on(cmd_shell(target)),
         Command::Ls(args) => block_on(cmd_ls(args)),
         Command::Upload(args) => block_on(cmd_upload(args)),
         Command::Download(args) => block_on(cmd_download(args)),
-        Command::Stats(target) => block_on(cmd_stats(target)),
+        Command::Stats { target, json } => block_on(cmd_stats(target, json)),
+        Command::Forward {
+            target,
+            listen,
+            destination,
+            destination_port,
+        } => block_on(with_connection(&target, |manager| async move {
+            let forwarding = manager
+                .forward(CONNECTION_ID, listen, &destination, destination_port)
+                .await?;
+            println!("Listening on 127.0.0.1:{}", forwarding.port);
+            while forwarding.running() {
+                tokio::select! {r=tokio::signal::ctrl_c()=>{r?;break},_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+            }
+            forwarding.stop().await;
+            Ok(())
+        })),
+        Command::Office {
+            listen,
+            client_public_key,
+        } => block_on(async move {
+            let key = std::fs::read_to_string(client_public_key)?;
+            let mut listener = r_shell_core::office::Office::start(listen, &key).await?;
+            println!(
+                "SSH {}@{} port {}  host key: {}  (Ctrl-C stops new connections)",
+                listener.user,
+                listen.ip(),
+                listen.port(),
+                listener.fingerprint
+            );
+            loop {
+                tokio::select! {
+                    r=tokio::signal::ctrl_c()=>{r?;return listener.stop().await}
+                    _=tokio::time::sleep(Duration::from_secs(1))=>if !listener.running(){bail!("SSH listener stopped")}
+                }
+            }
+        }),
         Command::Mcp(args) => block_on(cmd_mcp(args)),
     }
 }
@@ -268,6 +446,29 @@ fn block_on<F: std::future::Future<Output = Result<()>>>(future: F) -> Result<()
 
 fn run_connections(cmd: ConnectionsCommand) -> Result<()> {
     match cmd {
+        ConnectionsCommand::ImportOpenssh {
+            file,
+            user,
+            approve,
+        } => {
+            let fallback = user
+                .or_else(|| {
+                    std::env::var("USER")
+                        .or_else(|_| std::env::var("USERNAME"))
+                        .ok()
+                })
+                .unwrap_or_default();
+            println!(
+                "{}",
+                r_shell_core::openssh::import(&file, &fallback, approve.as_deref())?
+            );
+            Ok(())
+        }
+        ConnectionsCommand::Migrate => {
+            println!("{} connections", storage::migrate()?);
+            Ok(())
+        }
+        ConnectionsCommand::RecoverOriginal { output } => storage::export_original(&output),
         ConnectionsCommand::List(args) => connections_list(args),
         ConnectionsCommand::Add(args) => connections_add(args),
         ConnectionsCommand::Update(args) => connections_update(args),
@@ -276,7 +477,7 @@ fn run_connections(cmd: ConnectionsCommand) -> Result<()> {
 }
 
 fn connections_list(args: ListArgs) -> Result<()> {
-    let workspace = storage::load_workspace();
+    let workspace = storage::load_workspace()?;
 
     if args.json {
         let sanitized: Vec<_> = workspace
@@ -317,16 +518,31 @@ fn connections_list(args: ListArgs) -> Result<()> {
 fn connections_add(args: AddArgs) -> Result<()> {
     // Validation, trimming, folder defaulting, and persistence all live in
     // `r_shell_core::connections` so the CLI and the desktop GUI stay in sync.
+    let (protocol, port) = match args.protocol.as_str() {
+        "ftp" | "ftps" => (args.protocol.clone(), 21),
+        "adb" => ("ADB".into(), 5555),
+        _ => ("SSH".into(), 22),
+    };
+    let mut tags = Vec::new();
+    if matches!(args.protocol.as_str(), "sftp" | "git") {
+        tags.push(format!("open:{}", args.protocol));
+    }
+    if let Some(jump) = args.jump {
+        if protocol != "SSH" {
+            bail!("only SSH supports jump hosts")
+        }
+        tags.push(format!("jump:{jump}"));
+    }
     let connection = connections::add(connections::NewConnection {
-        protocol: "SSH".to_string(),
+        protocol,
         name: args.name,
         host: args.host,
         username: args.username,
-        port: args.port,
+        port: args.port.unwrap_or(port),
         auth_method: auth_kind_label(args.auth),
         folder: args.folder,
         description: args.description,
-        tags: Vec::new(),
+        tags,
         password: args.password,
         private_key_path: args.key_path,
         passphrase: args.passphrase,
@@ -369,6 +585,7 @@ fn auth_kind_label(auth: AuthKind) -> String {
     match auth {
         AuthKind::Password => "password",
         AuthKind::Publickey => "publickey",
+        AuthKind::Agent => "agent",
     }
     .to_string()
 }
@@ -379,105 +596,92 @@ fn auth_kind_label(auth: AuthKind) -> String {
 
 const CONNECTION_ID: &str = "cli";
 
-/// Resolve [`TargetArgs`] into an [`SshConfig`]. Prefers an explicit
-/// `--connection` (saved), otherwise falls back to ad-hoc `--host` flags.
-fn resolve_target(target: &TargetArgs) -> Result<SshConfig> {
-    Ok(resolve_target_with_profile(target)?.0)
-}
-
-/// Like [`resolve_target`], but also returns an iOS exec profile when the
-/// target is a saved connection (tags such as `platform:ios` / `elevate:sudo`).
-fn resolve_target_with_profile(
-    target: &TargetArgs,
-) -> Result<(SshConfig, Option<r_shell_core::ios_ssh::ExecProfile>)> {
-    if let Some(reference) = &target.connection {
-        let workspace = storage::load_workspace();
-        let connection = workspace
-            .connections
-            .iter()
-            .find(|connection| connection.id == *reference || connection.name == *reference)
-            .ok_or_else(|| anyhow!("saved connection not found: {reference}"))?;
-        let config = ssh_config_for_connection(connection, target.insecure)?;
-        let profile = r_shell_core::ios_ssh::ExecProfile::from_connection(connection);
-        return Ok((config, Some(profile)));
-    }
-
-    let host = target
-        .host
-        .clone()
-        .ok_or_else(|| anyhow!("provide either --connection <id|name> or --host <host>"))?;
-    let username = target
-        .user
-        .clone()
-        .ok_or_else(|| anyhow!("--user is required when using --host"))?;
-
-    let auth_method = if let Some(key_path) = target
-        .key_path
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-    {
-        AuthMethod::PublicKey {
-            key_path,
-            passphrase: target.passphrase.clone(),
+async fn connect(target: &TargetArgs) -> Result<Arc<NativeConnectionManager>> {
+    use r_shell_core::ios_ssh::ExecProfile;
+    let manager = Arc::new(NativeConnectionManager::new());
+    let (mut config, profile) = if let Some(reference) = &target.connection {
+        if target.host.is_some() {
+            bail!("choose a saved connection or an inline host")
         }
-    } else {
-        let password = match target.password.clone() {
-            Some(password) => password,
-            None => prompt_password(&format!("{username}@{host}'s password: "))?,
-        };
-        AuthMethod::Password { password }
-    };
-
-    Ok((
-        SshConfig {
-            host,
-            port: target.port,
-            username,
-            auth_method,
-            insecure: target.insecure,
-        },
-        None,
-    ))
-}
-
-/// Convert a saved [`SavedConnection`] into a connectable [`SshConfig`],
-/// prompting for a missing password when needed.
-fn ssh_config_for_connection(connection: &SavedConnection, insecure: bool) -> Result<SshConfig> {
-    let auth_method = match SavedConnection::normalize_auth_method(&connection.auth_method) {
-        "publickey" => {
-            let key_path = connection
-                .private_key_path
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| anyhow!("private key path required for {}", connection.name))?;
-            AuthMethod::PublicKey {
-                key_path,
-                passphrase: connection.passphrase.clone(),
+        let mut c = connections::resolve(reference)?;
+        if c.is_ftp() {
+            bail!("FTP 连接仅支持 ls、upload、download")
+        }
+        if c.protocol == "ADB" {
+            if target.jump.is_some() || target.agent {
+                bail!("ADB does not support SSH jump hosts or agent authentication")
             }
+            manager
+                .create_adb_connection(CONNECTION_ID.into(), format!("{}:{}", c.host, c.port))
+                .await?;
+            return Ok(manager);
         }
-        _ => {
-            let password = match connection
-                .password
-                .clone()
-                .filter(|value| !value.is_empty())
-            {
-                Some(password) => password,
-                None => prompt_password(&format!(
-                    "{}@{}'s password: ",
-                    connection.username, connection.host
-                ))?,
-            };
-            AuthMethod::Password { password }
+        if target.agent {
+            c.auth_method = "agent".into();
         }
+        if let Some(path) = &target.key_path {
+            c.auth_method = "publickey".into();
+            c.private_key_path = Some(path.clone());
+        }
+        if target.passphrase.is_some() {
+            c.passphrase = target.passphrase.clone();
+        }
+        if target.password.is_some() {
+            c.password = target.password.clone();
+        }
+        if c.auth_method == "password" && c.password.as_deref().unwrap_or_default().is_empty() {
+            c.password = Some(prompt_password("SSH password: ")?);
+        }
+        (
+            connections::build_ssh_config(&c, target.insecure)?,
+            Some(ExecProfile::from_connection(&c)),
+        )
+    } else {
+        let host = target
+            .host
+            .clone()
+            .context("provide --connection or --host")?;
+        let username = target
+            .user
+            .clone()
+            .context("--user is required with --host")?;
+        let auth_method = if target.agent {
+            AuthMethod::Agent
+        } else if let Some(path) = &target.key_path {
+            AuthMethod::PublicKey {
+                key_path: path.clone(),
+                passphrase: target.passphrase.clone(),
+            }
+        } else {
+            AuthMethod::Password {
+                password: match &target.password {
+                    Some(p) => p.clone(),
+                    None => prompt_password("SSH password: ")?,
+                },
+            }
+        };
+        (
+            SshConfig {
+                host,
+                username,
+                port: target.port,
+                auth_method,
+                insecure: target.insecure,
+                jump: None,
+            },
+            None,
+        )
     };
-
-    Ok(SshConfig {
-        host: connection.host.clone(),
-        port: connection.port,
-        username: connection.username.clone(),
-        auth_method,
-        insecure,
-    })
+    if let Some(jump) = &target.jump {
+        config.jump = Some(Box::new(connections::build_ssh_config(
+            &connections::resolve(jump)?,
+            false,
+        )?));
+    }
+    manager
+        .create_connection_with_profile(CONNECTION_ID.into(), config, profile)
+        .await?;
+    Ok(manager)
 }
 
 /// Connect to the resolved target and hand the live manager to `body`.
@@ -486,12 +690,7 @@ where
     F: FnOnce(Arc<NativeConnectionManager>) -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    let (config, profile) = resolve_target_with_profile(target)?;
-    let manager = Arc::new(NativeConnectionManager::new());
-    manager
-        .create_connection_with_profile(CONNECTION_ID.to_string(), config, profile)
-        .await
-        .context("failed to establish SSH connection")?;
+    let manager = connect(target).await?;
 
     let result = body(manager.clone()).await;
     let _ = manager.close_connection(CONNECTION_ID).await;
@@ -505,19 +704,87 @@ where
 async fn cmd_exec(args: ExecArgs) -> Result<()> {
     let command = args.command.join(" ");
     with_connection(&args.target, |manager| async move {
-        let output = manager.execute_command(CONNECTION_ID, &command).await?;
-        print!("{output}");
-        if !output.ends_with('\n') {
-            println!();
+        let result = manager.execute_result(CONNECTION_ID, &command).await?;
+        if args.json {
+            println!("{}", serde_json::to_string(&result)?);
+        } else {
+            std::io::stdout().write_all(result.stdout.as_bytes())?;
+            std::io::stdout().flush()?;
+            std::io::stderr().write_all(result.stderr.as_bytes())?;
+            if result.truncated {
+                eprintln!("output truncated");
+            }
+            if !result.completed {
+                eprintln!("remote outcome unknown; do not retry automatically");
+            }
+            if let Some(signal) = &result.signal {
+                eprintln!("terminated by {signal}");
+            }
+        }
+        if !result.success() {
+            let code = result
+                .exit_code
+                .filter(|n| result.completed && *n > 0 && *n <= 255)
+                .unwrap_or(255);
+            return Err(Exit(code as i32).into());
         }
         Ok(())
     })
     .await
 }
 
+async fn ftp_target(target: &TargetArgs) -> Result<Option<r_shell_core::ftp::Client>> {
+    let Some(reference) = &target.connection else {
+        return Ok(None);
+    };
+    let workspace = storage::load_workspace()?;
+    let profile = connections::select(&workspace.connections, reference, true)?;
+    if !profile.is_ftp() {
+        return Ok(None);
+    }
+    if target.host.is_some()
+        || target.agent
+        || target.key_path.is_some()
+        || target.jump.is_some()
+        || target.insecure
+    {
+        bail!("FTP 连接不能与 SSH 参数混用");
+    }
+    let mut c = connections::find(&profile.id)?;
+    if let Some(password) = &target.password {
+        c.password = Some(password.clone());
+    }
+    if c.password.is_none() {
+        c.password = Some(prompt_password("FTP password: ")?);
+    }
+    Ok(Some(r_shell_core::ftp::Client::connect(&c).await?))
+}
+
 async fn cmd_ls(args: LsArgs) -> Result<()> {
     let path = args.path.clone();
     let as_json = args.json;
+    if let Some(mut ftp) = ftp_target(&args.target).await? {
+        use r_shell_core::native_backend::RemoteFileKind;
+        let (_, rows) = ftp.list(&path).await?;
+        let files: Vec<_> = rows
+            .into_iter()
+            .map(|r| RemoteFileEntry {
+                name: r.name,
+                kind: if r.is_dir {
+                    RemoteFileKind::Directory
+                } else if r.is_symlink {
+                    RemoteFileKind::Symlink
+                } else {
+                    RemoteFileKind::File
+                },
+                permissions: r.permissions,
+                size: r.size.to_string(),
+                modified: r.modified_unix.to_string(),
+            })
+            .collect();
+        ftp.quit().await;
+        return print_directory(&files, as_json);
+    }
     with_connection(&args.target, |manager| async move {
         let entries = manager.list_directory(CONNECTION_ID, &path).await?;
         print_directory(&entries, as_json)
@@ -525,63 +792,133 @@ async fn cmd_ls(args: LsArgs) -> Result<()> {
     .await
 }
 
+use r_shell_core::{native_backend::transfer::Direction, ssh::transfer::Transfer};
+async fn transfer(
+    target: &TargetArgs,
+    direction: Direction,
+    local: String,
+    remote: String,
+    resume: bool,
+) -> Result<()> {
+    use std::io::IsTerminal;
+    if let Some(mut ftp) = ftp_target(target).await? {
+        let control = Transfer {
+            resume,
+            ..Default::default()
+        };
+        let task = ftp.transfer(direction, &local, &remote, &control, |_, _| {});
+        tokio::pin!(task);
+        let n = tokio::select! {r=&mut task=>r,_=tokio::signal::ctrl_c()=>{control.cancel.cancel();task.await}}?;
+        println!("FTP: {n} bytes");
+        return Ok(());
+    }
+    with_connection(target, |manager| async move {
+        let control = Transfer {
+            resume,
+            ..Default::default()
+        };
+        let show = std::io::stderr().is_terminal();
+        let mut last = std::time::Instant::now();
+        let task = manager.transfer(
+            CONNECTION_ID,
+            direction,
+            &local,
+            &remote,
+            &control,
+            |n, total| {
+                if show && (last.elapsed() >= Duration::from_millis(150) || n == total) {
+                    eprint!("\r{} / {} bytes", n, total);
+                    last = std::time::Instant::now();
+                }
+            },
+        );
+        tokio::pin!(task);
+        let result = tokio::select! {
+            r=&mut task=>r,
+            _=tokio::signal::ctrl_c()=>{control.cancel.cancel();task.await}
+        };
+        if show {
+            eprintln!();
+        }
+        let bytes = result?;
+        println!(
+            "{} {} bytes",
+            if direction == Direction::Upload {
+                "Uploaded"
+            } else {
+                "Downloaded"
+            },
+            bytes
+        );
+        Ok(())
+    })
+    .await
+}
 async fn cmd_upload(args: UploadArgs) -> Result<()> {
-    let local = args.local_path.clone();
-    let remote = args.remote_path.clone();
-    with_connection(&args.target, |manager| async move {
-        let bytes = manager.upload_file(CONNECTION_ID, &local, &remote).await?;
-        println!(
-            "Uploaded {local} -> {remote} ({})",
-            monitor::format_bytes_f64(bytes as f64)
-        );
-        Ok(())
-    })
+    transfer(
+        &args.target,
+        Direction::Upload,
+        args.local_path,
+        args.remote_path,
+        args.resume,
+    )
     .await
 }
-
 async fn cmd_download(args: DownloadArgs) -> Result<()> {
-    let remote = args.remote_path.clone();
-    let local = args.local_path.clone();
-    with_connection(&args.target, |manager| async move {
-        let bytes = manager
-            .download_file(CONNECTION_ID, &remote, &local)
-            .await?;
-        println!(
-            "Downloaded {remote} -> {local} ({})",
-            monitor::format_bytes_f64(bytes as f64)
-        );
-        Ok(())
-    })
+    transfer(
+        &args.target,
+        Direction::Download,
+        args.local_path,
+        args.remote_path,
+        args.resume,
+    )
     .await
 }
 
-async fn cmd_stats(target: TargetArgs) -> Result<()> {
+async fn cmd_stats(target: TargetArgs, json: bool) -> Result<()> {
     with_connection(&target, |manager| async move {
-        // Two snapshots a moment apart so CPU% and network rates can be derived.
-        // OS-aware: works on Linux (/proc) and Windows (PowerShell CIM) alike.
-        let first = manager.fetch_system_snapshot(CONNECTION_ID).await?;
-        let started = Instant::now();
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        let second = manager.fetch_system_snapshot(CONNECTION_ID).await?;
-        let elapsed = started.elapsed().as_secs_f64();
-
-        let stats = monitor::SystemStats::from_samples(Some(&first), &second, elapsed);
-        print_stats(&stats);
+        let stats = manager.sample_stats(CONNECTION_ID).await?;
+        if json {
+            println!("{}", serde_json::to_string(&stats)?);
+        } else {
+            print_stats(&stats);
+        }
         Ok(())
     })
     .await
 }
 
 async fn cmd_mcp(args: McpArgs) -> Result<()> {
-    let bridge = mcp::McpBridge::new();
+    let mode = if args.stateless {
+        mcp::McpMode::Stateless
+    } else {
+        mcp::McpMode::Compatible
+    };
+    let grant = mcp::Grant {
+        client: args.client,
+        targets: args.targets,
+        root: args.read_root,
+        exec: args.allow_exec,
+        write: args.allow_write,
+        manage: args.allow_manage,
+        adhoc: args.allow_adhoc,
+        minutes: args.minutes,
+    };
+    let token = if args.stdio {
+        mcp::new_token()
+    } else {
+        std::env::var("CONCH_MCP_TOKEN").context(
+            "HTTP requires CONCH_MCP_TOKEN from your secret manager; use --stdio for a local pipe",
+        )?
+    };
+    let bridge = mcp::McpBridge::for_client(mode, grant, token, false)?;
     if args.stdio {
         // stdout is the MCP framing channel — never println! here.
         eprintln!("Conch MCP server (stdio) ready");
         mcp::start_mcp_stdio(bridge).await
     } else {
-        eprintln!("Starting Conch MCP server on {}", mcp::MCP_ENDPOINT);
         eprintln!("Press Ctrl-C to stop. For Cursor, prefer: r-shell mcp --stdio");
-        mcp::start_mcp_server(bridge).await
+        mcp::start_mcp_on_port(bridge, args.port.unwrap_or(mcp::MCP_PORT)).await
     }
 }
 
@@ -592,12 +929,7 @@ async fn cmd_mcp(args: McpArgs) -> Result<()> {
 async fn cmd_shell(target: TargetArgs) -> Result<()> {
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
-    let config = resolve_target(&target)?;
-    let manager = Arc::new(NativeConnectionManager::new());
-    manager
-        .create_connection(CONNECTION_ID.to_string(), config)
-        .await
-        .context("failed to establish SSH connection")?;
+    let manager = connect(&target).await?;
 
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     manager
@@ -638,8 +970,15 @@ async fn run_pty_loop(manager: Arc<NativeConnectionManager>) -> Result<()> {
     });
 
     let mut stdout = std::io::stdout();
+    let mut resize = tokio::time::interval(Duration::from_millis(200));
+    let mut prior = None;
     loop {
         tokio::select! {
+            _=resize.tick()=>{
+                if let Ok(size)=crossterm::terminal::size() && prior!=Some(size){
+                    manager.resize_pty(CONNECTION_ID,size.0.into(),size.1.into()).await?;prior=Some(size);
+                }
+            }
             maybe_input = stdin_rx.recv() => {
                 match maybe_input {
                     Some(data) => {
@@ -751,28 +1090,32 @@ fn prompt_password(prompt: &str) -> Result<String> {
     std::io::stderr().flush().ok();
 
     enable_raw_mode().context("failed to read password")?;
-    let mut password = String::new();
-    let mut stdin = std::io::stdin();
-    let mut byte = [0u8; 1];
-    loop {
-        if stdin.read(&mut byte).context("failed to read password")? == 0 {
-            break;
-        }
-        match byte[0] {
-            b'\r' | b'\n' => break,
-            0x03 => {
-                let _ = disable_raw_mode();
-                bail!("aborted");
-            }
-            0x7f | 0x08 => {
-                password.pop();
-            }
-            other => password.push(other as char),
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = disable_raw_mode();
+            eprintln!();
         }
     }
-    let _ = disable_raw_mode();
-    eprintln!();
-    Ok(password)
+    let _restore = Restore;
+    let mut bytes = Vec::new();
+    let mut stdin = std::io::stdin().lock();
+    let mut byte = [0];
+    while stdin.read(&mut byte)? != 0 {
+        match byte[0] {
+            10 | 13 => break,
+            3 => bail!("aborted"),
+            127 | 8 => {
+                while let Some(ch) = bytes.pop() {
+                    if ch & 0xc0 != 0x80 {
+                        break;
+                    }
+                }
+            }
+            other => bytes.push(other),
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| anyhow!("password is not UTF-8"))
 }
 
 fn truncate(value: &str, max: usize) -> String {

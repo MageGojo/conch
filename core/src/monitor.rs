@@ -96,23 +96,20 @@ pub fn parse_windows_snapshot(raw: &str) -> StatsSnapshot {
             "DISK" => {
                 // DeviceID|totalKB|freeKB, e.g. "C:|123837528|361600".
                 let parts: Vec<&str> = value.split('|').collect();
-                if parts.len() == 3 {
-                    if let (Ok(total_kb), Ok(free_kb)) =
+                if parts.len() == 3
+                    && let (Ok(total_kb), Ok(free_kb)) =
                         (parts[1].parse::<u64>(), parts[2].parse::<u64>())
-                    {
-                        if total_kb > 0 {
-                            snap.disks.push(DiskUsage {
-                                mount: parts[0].to_string(),
-                                total_kb,
-                                used_kb: total_kb.saturating_sub(free_kb),
-                            });
-                        }
-                    }
+                    && total_kb > 0
+                {
+                    snap.disks.push(DiskUsage {
+                        mount: parts[0].to_string(),
+                        total_kb,
+                        used_kb: total_kb.saturating_sub(free_kb),
+                    });
                 }
             }
             "CPU" => {
-                snap.cpu_percent_direct =
-                    value.parse::<f32>().ok().map(|v| v.clamp(0.0, 100.0));
+                snap.cpu_percent_direct = value.parse::<f32>().ok().map(|v| v.clamp(0.0, 100.0));
             }
             "CORES" => snap.cpu_cores = value.parse().unwrap_or(0),
             "MEMTOTAL" => mem_total = value.parse().unwrap_or(0),
@@ -137,14 +134,14 @@ pub fn parse_windows_snapshot(raw: &str) -> StatsSnapshot {
     snap.disk_used_kb = disk_total.saturating_sub(disk_free);
 
     // Largest local drive first; cap to keep the panel tidy.
-    snap.disks.sort_by(|a, b| b.total_kb.cmp(&a.total_kb));
+    snap.disks.sort_by_key(|a| std::cmp::Reverse(a.total_kb));
     snap.disks.truncate(MAX_DISKS);
     // Fall back to the biggest drive as headline if the system drive was missing.
-    if snap.disk_total_kb == 0 {
-        if let Some(primary) = primary_disk(&snap.disks) {
-            snap.disk_total_kb = primary.total_kb;
-            snap.disk_used_kb = primary.used_kb;
-        }
+    if snap.disk_total_kb == 0
+        && let Some(primary) = primary_disk(&snap.disks)
+    {
+        snap.disk_total_kb = primary.total_kb;
+        snap.disk_used_kb = primary.used_kb;
     }
     // Windows has no 1-minute load average; leave load1 at 0.
     snap
@@ -160,7 +157,7 @@ pub struct CpuTimes {
 /// One mounted filesystem worth showing in the monitor (a real disk / volume).
 /// `mount` is the human label: a Unix mount point (`/`, `/data`) or a Windows
 /// drive (`C:`). Sizes are in KB.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DiskUsage {
     pub mount: String,
     pub total_kb: u64,
@@ -287,12 +284,14 @@ fn darwin_stats_shell_fallback() -> &'static str {
         "df -kP 2>/dev/null | while IFS= read -r line; do ",
         "  set -- $line; ",
         "  [ \"$#\" -ge 6 ] || continue; ",
-        "  dtotal=$2; dused=$3; ",
+        "  case $1 in /dev/*) ;; *) continue;; esac; ",
+        "  dtotal=$2; dused=$3; davail=$4; ",
         "  shift 5; dmount=$1; ",
         "  [ \"$dtotal\" -eq \"$dtotal\" ] 2>/dev/null || continue; ",
         "  [ \"$dtotal\" -gt 0 ] 2>/dev/null || continue; ",
         "  case \"$dmount\" in /dev|/dev/*) continue;; esac; ",
         "  dfree=$((dtotal - dused)); ",
+        "  if [ \"$dmount\" = /System/Volumes/Data ] && [ \"$davail\" -ge 0 ] 2>/dev/null; then dfree=$davail; fi; ",
         "  if [ \"$dfree\" -lt 0 ] 2>/dev/null; then dfree=0; fi; ",
         "  printf 'DISK=%s|%s|%s\\n' \"$dmount\" \"$dtotal\" \"$dfree\"; ",
         "done; ",
@@ -364,11 +363,12 @@ pub fn darwin_stats_command() -> String {
         "print('OS='+osname)\n",
         "df=S([dfb,'-kP'])\n",
         "for line in df.splitlines()[1:]:\n",
-        " p=line.split()\n",
-        " if len(p)>=6 and p[1].isdigit():\n",
+        " p=line.split(None,5)\n",
+        " if len(p)>=6 and p[0].startswith('/dev/') and p[1].isdigit() and p[2].isdigit():\n",
         "  total,used_kb,mount=int(p[1]),int(p[2]),p[5]\n",
         "  if total>0 and not mount.startswith('/dev'):\n",
-        "   print('DISK=%s|%d|%d'%(mount,total,max(total-used_kb,0)))\n",
+        "   available=int(p[3]) if mount=='/System/Volumes/Data' and p[3].isdigit() else max(total-used_kb,0)\n",
+        "   print('DISK=%s|%d|%d'%(mount,total,available))\n",
         "\"",
     ));
     cmd
@@ -421,17 +421,16 @@ pub fn parse_darwin_snapshot(raw: &str) -> StatsSnapshot {
             }
             "DISK" => {
                 let parts: Vec<&str> = value.split('|').collect();
-                if parts.len() == 3 {
-                    if let (Ok(total_kb), Ok(free_kb)) =
+                if parts.len() == 3
+                    && let (Ok(total_kb), Ok(free_kb)) =
                         (parts[1].parse::<u64>(), parts[2].parse::<u64>())
-                    {
-                        let used_kb = total_kb.saturating_sub(free_kb);
-                        disks.push(DiskUsage {
-                            mount: parts[0].to_string(),
-                            total_kb,
-                            used_kb,
-                        });
-                    }
+                {
+                    let used_kb = total_kb.saturating_sub(free_kb);
+                    disks.push(DiskUsage {
+                        mount: parts[0].to_string(),
+                        total_kb,
+                        used_kb,
+                    });
                 }
             }
             _ => {}
@@ -445,9 +444,11 @@ pub fn parse_darwin_snapshot(raw: &str) -> StatsSnapshot {
         snap.mem_available_kb = mem_total.saturating_sub(mem_used);
     }
 
-    disks.sort_by(|a, b| b.total_kb.cmp(&a.total_kb));
+    // The system and data volume share APFS free space. A larger image or
+    // network mount is not the Mac's startup disk. Keep iOS's largest-volume fallback.
+    sort_darwin_disks(&mut disks);
     disks.truncate(MAX_DISKS);
-    if let Some(primary) = primary_disk(&disks) {
+    if let Some(primary) = disks.first() {
         snap.disk_total_kb = primary.total_kb;
         snap.disk_used_kb = primary.used_kb;
     }
@@ -455,8 +456,17 @@ pub fn parse_darwin_snapshot(raw: &str) -> StatsSnapshot {
     snap
 }
 
+pub(crate) fn sort_darwin_disks(disks: &mut [DiskUsage]) {
+    disks.sort_by_key(|d| {
+        (
+            d.mount != "/System/Volumes/Data",
+            std::cmp::Reverse(d.total_kb),
+        )
+    });
+}
+
 /// Derived, display-ready metrics. Percentages are 0.0..=100.0.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct SystemStats {
     pub cpu_percent: f32,
     pub mem_percent: f32,
@@ -487,9 +497,10 @@ fn section<'a>(parts: &'a [&'a str], index: usize) -> &'a str {
 /// Parse the combined output of [`stats_command`] into a [`StatsSnapshot`].
 pub fn parse_snapshot(raw: &str) -> StatsSnapshot {
     let parts: Vec<&str> = raw.split(SECTION_MARKER).skip(1).collect();
-    let mut snap = StatsSnapshot::default();
-
-    snap.cpu = parse_cpu(section(&parts, 0));
+    let mut snap = StatsSnapshot {
+        cpu: parse_cpu(section(&parts, 0)),
+        ..Default::default()
+    };
 
     let (mem_total, mem_avail, mem_free, buffers, cached, swap_total, swap_free) =
         parse_meminfo(section(&parts, 1));
@@ -635,21 +646,56 @@ fn header_block_kb(header: &str) -> f64 {
 /// read-only ramdisk root's siblings, MIUI vendor partitions, etc.).
 fn is_real_disk(source: &str, mount: &str) -> bool {
     const PSEUDO_SOURCES: &[&str] = &[
-        "tmpfs", "devtmpfs", "ramfs", "none", "udev", "proc", "sysfs", "cgroup",
-        "cgroup2", "overlay", "squashfs", "mqueue", "devpts", "debugfs",
-        "tracefs", "securityfs", "pstore", "efivarfs", "configfs",
-        "binfmt_misc", "fusectl", "autofs", "magisk", "shm",
+        "tmpfs",
+        "devtmpfs",
+        "ramfs",
+        "none",
+        "udev",
+        "proc",
+        "sysfs",
+        "cgroup",
+        "cgroup2",
+        "overlay",
+        "squashfs",
+        "mqueue",
+        "devpts",
+        "debugfs",
+        "tracefs",
+        "securityfs",
+        "pstore",
+        "efivarfs",
+        "configfs",
+        "binfmt_misc",
+        "fusectl",
+        "autofs",
+        "magisk",
+        "shm",
     ];
     // Compare on the bare source name (last path component handles `/dev/...`).
-    let src = source.rsplit('/').next().unwrap_or(source).to_ascii_lowercase();
+    let src = source
+        .rsplit('/')
+        .next()
+        .unwrap_or(source)
+        .to_ascii_lowercase();
     if PSEUDO_SOURCES.iter().any(|p| src == *p) {
         return false;
     }
 
     const SKIP_PREFIXES: &[&str] = &[
-        "/dev", "/proc", "/sys", "/run", "/apex", "/snap", "/linkerconfig",
-        "/metadata", "/debug_ramdisk", "/data_mirror", "/mnt", "/cache",
-        "/system/app", "/persist",
+        "/dev",
+        "/proc",
+        "/sys",
+        "/run",
+        "/apex",
+        "/snap",
+        "/linkerconfig",
+        "/metadata",
+        "/debug_ramdisk",
+        "/data_mirror",
+        "/mnt",
+        "/cache",
+        "/system/app",
+        "/persist",
     ];
     !SKIP_PREFIXES
         .iter()
@@ -686,9 +732,7 @@ fn parse_disks(section: &str) -> Vec<DiskUsage> {
         // The mount point is everything after the capacity column (it may contain
         // spaces); the four numeric columns in between are fixed-position.
         let mount = cols[5..].join(" ");
-        let (Ok(blocks), Ok(used_blocks)) =
-            (cols[1].parse::<u64>(), cols[2].parse::<u64>())
-        else {
+        let (Ok(blocks), Ok(used_blocks)) = (cols[1].parse::<u64>(), cols[2].parse::<u64>()) else {
             continue;
         };
         if blocks == 0 || !is_real_disk(source, &mount) {
@@ -710,7 +754,7 @@ fn parse_disks(section: &str) -> Vec<DiskUsage> {
         });
     }
 
-    disks.sort_by(|a, b| b.total_kb.cmp(&a.total_kb));
+    disks.sort_by_key(|a| std::cmp::Reverse(a.total_kb));
     disks.truncate(MAX_DISKS);
     disks
 }
@@ -776,13 +820,13 @@ impl SystemStats {
             stats.cpu_percent = direct.clamp(0.0, 100.0);
         }
 
-        if let Some(prev) = previous {
-            if elapsed_secs > 0.05 {
-                let rx_delta = current.net_rx_bytes.saturating_sub(prev.net_rx_bytes);
-                let tx_delta = current.net_tx_bytes.saturating_sub(prev.net_tx_bytes);
-                stats.net_rx_per_sec = rx_delta as f64 / elapsed_secs;
-                stats.net_tx_per_sec = tx_delta as f64 / elapsed_secs;
-            }
+        if let Some(prev) = previous
+            && elapsed_secs > 0.05
+        {
+            let rx_delta = current.net_rx_bytes.saturating_sub(prev.net_rx_bytes);
+            let tx_delta = current.net_tx_bytes.saturating_sub(prev.net_tx_bytes);
+            stats.net_rx_per_sec = rx_delta as f64 / elapsed_secs;
+            stats.net_tx_per_sec = tx_delta as f64 / elapsed_secs;
         }
 
         stats
@@ -1041,6 +1085,15 @@ magisk                   3867016     5496   3861520       1% /debug_ramdisk
         // ~ (3848928-1200000)/3848928 ≈ 68.8%
         assert!((stats.mem_percent - 68.8).abs() < 0.2);
         assert_eq!(stats.cpu_percent, 0.0);
+    }
+
+    #[test]
+    fn darwin_data_volume_beats_larger_mount_and_virtual_disks() {
+        let raw = "RSHELL_DARWIN\nOS=Darwin 25\nDISK=/|480000000|465000000\nDISK=/vol/virtual|1073741824|0\nDISK=/System/Volumes/Data|480000000|40000000\n";
+        let snap = parse_darwin_snapshot(raw);
+        assert_eq!(snap.disk_total_kb, 480000000);
+        assert_eq!(snap.disk_used_kb, 440000000);
+        assert_eq!(snap.disks[0].mount, "/System/Volumes/Data");
     }
 
     #[test]

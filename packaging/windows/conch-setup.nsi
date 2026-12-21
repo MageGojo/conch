@@ -1,6 +1,6 @@
 ; NSIS installer for the Conch desktop app (Windows x64).
 ;
-; Packages the entire Flutter Release folder (Conch.exe + flutter/rust DLLs +
+; Packages the native Release folder (Conch.exe + adb +
 ; bundled VC++ runtime + data/) into Program Files\Conch, with Start Menu and
 ; Desktop shortcuts and an uninstaller. Because the runtime is bundled, the
 ; installed app runs on a clean machine with no extra prerequisites.

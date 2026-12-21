@@ -12,10 +12,7 @@
 //!
 //! `serial` 即 `host:port`(如 `192.168.0.101:5555`)。
 //!
-//! ## 强制开启开发者模式(harden)
-//! 连接成功后 best-effort 执行 `settings put global development_settings_enabled 1`
-//! 与 `adb_enabled 1`(adb shell 的 uid=2000 默认持有 WRITE_SECURE_SETTINGS,无需
-//! root),用于对抗「开发者模式 / USB 调试容易被系统关掉」。失败不阻断连接。
+//! 连通性检查只读，不改设备的开发者选项或屏幕休眠策略。
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -34,7 +31,9 @@ use crate::ssh::SftpEntry;
 ///
 /// 全模块统一用它替代裸名调用 adb,使「生产环境找不到 adb」一处修复、全量生效。
 fn adb_cmd() -> Command {
-    Command::new(adb_program())
+    let mut command = Command::new(adb_program());
+    command.kill_on_drop(true);
+    command
 }
 
 /// 一个安卓设备的 ADB 客户端(`serial = host:port`)。
@@ -51,14 +50,15 @@ impl AdbClient {
         }
     }
 
-    /// 确保 `adb` daemon 已连上设备且处于 `device`(已授权)状态,随后 best-effort
-    /// 强制开启开发者模式。设备处于 `unauthorized` / `offline` 时返回清晰错误。
+    /// 确保 `adb` daemon 已连上设备且处于 `device`(已授权)状态。设备处于 `unauthorized` / `offline` 时返回清晰错误。
     pub async fn connect(&mut self) -> Result<()> {
         // 让本机 adb daemon 主动连一次(已连则幂等;网络 adb 必需)。
-        let _ = adb_cmd()
-            .args(["connect", &self.serial])
-            .output()
-            .await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            adb_cmd().args(["connect", &self.serial]).output(),
+        )
+        .await
+        .context("ADB connect timed out")??;
 
         let state = self.device_state().await?;
         if state != "device" {
@@ -80,19 +80,19 @@ impl AdbClient {
         }
 
         self.connected = true;
-        // 强制开启开发者模式(best-effort,失败不阻断)。
-        self.harden().await;
         Ok(())
     }
 
     /// 查询 `adb -s <serial> get-state`,返回去空白后的状态字符串
     /// (`device` / `unauthorized` / `offline` / `""`)。
     async fn device_state(&self) -> Result<String> {
-        let out = adb_cmd()
-            .args(["-s", &self.serial, "get-state"])
-            .output()
-            .await
-            .context("无法执行 adb get-state(adb 是否已安装并在 PATH 中?)")?;
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            adb_cmd().args(["-s", &self.serial, "get-state"]).output(),
+        )
+        .await
+        .context("ADB get-state timed out")?
+        .context("无法执行 adb get-state(adb 是否已安装并在 PATH 中?)")?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
         } else {
@@ -108,47 +108,54 @@ impl AdbClient {
         }
     }
 
-    /// 强制开启开发者模式 / adb / 充电常亮(best-effort,吞错误)。
-    async fn harden(&self) {
-        for cmd in [
-            "settings put global development_settings_enabled 1",
-            "settings put global adb_enabled 1",
-            "settings put global stay_on_while_plugged_in 7",
-        ] {
-            let _ = self.execute_command(cmd).await;
-        }
+    pub(crate) async fn ready(&self) -> bool {
+        self.connected
+            && self
+                .device_state()
+                .await
+                .is_ok_and(|state| state == "device")
     }
 
-    /// 在设备上执行一条命令并返回合并后的输出(`adb -s <serial> shell <cmd>`)。
-    ///
-    /// `cmd` 作为**单个参数**传给 adb,由设备端 `sh -c` 解析,因此可包含管道 / 分号 /
-    /// 重定向(监控命令依赖这一点)。
-    pub async fn execute_command(&self, command: &str) -> Result<String> {
-        let out = adb_cmd()
+    pub async fn execute_result(&self, command: &str) -> Result<crate::command::CommandResult> {
+        let mut p = adb_cmd()
             .args(["-s", &self.serial, "shell", command])
-            .output()
-            .await
-            .context("无法执行 adb shell")?;
-
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        if out.status.success() {
-            return Ok(stdout);
-        }
-
-        // 非零退出:若有 stdout 仍当作可用输出(很多 toybox 命令部分失败但有结果);
-        // 否则把 stderr 作为错误抛出。
-        if !stdout.trim().is_empty() {
-            return Ok(stdout);
-        }
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        Err(anyhow!(
-            "adb 命令失败: {}",
-            if stderr.trim().is_empty() {
-                format!("exit {:?}", out.status.code())
-            } else {
-                stderr.trim().to_string()
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut out = p.stdout.take().context("adb stdout")?;
+        let mut err = p.stderr.take().context("adb stderr")?;
+        let mut data = crate::command::Capture::default();
+        let mut a = [0u8; 8192];
+        let mut b = [0u8; 8192];
+        let (mut stdout, mut stderr) = (true, true);
+        let run = async {
+            while stdout || stderr {
+                tokio::select! {
+                    r=out.read(&mut a),if stdout=>{let n=r?; stdout=n>0;data.push(false,&a[..n]);}
+                    r=err.read(&mut b),if stderr=>{let n=r?; stderr=n>0;data.push(true,&b[..n]);}
+                }
             }
-        ))
+            p.wait().await
+        };
+        let reason = match tokio::time::timeout(std::time::Duration::from_secs(45), run).await {
+            Ok(Ok(status)) => {
+                data.exit = status.code().map(|n| n as u32);
+                None
+            }
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("adb command timed out".into()),
+        };
+        Ok(data.finish(reason))
+    }
+
+    pub async fn execute_command(&self, command: &str) -> Result<String> {
+        let result = self.execute_result(command).await?;
+        if !result.success() && result.stderr.contains("device offline") {
+            anyhow::bail!("device offline")
+        }
+        result.checked()
     }
 
     pub async fn disconnect(&mut self) -> Result<()> {
@@ -283,7 +290,7 @@ impl AdbClient {
             .await
         {
             Ok(out) if !out.trim().is_empty() => Ok(out.trim().to_string()),
-            _ => Ok(path.to_string()),
+            _ => Err(anyhow!("cannot resolve device path")),
         }
     }
 
@@ -321,16 +328,21 @@ impl AdbClient {
             .unwrap_or(0);
         on_progress(0, total);
 
+        let temp = format!("{}.{}.conch-part", remote, uuid::Uuid::new_v4());
         let out = adb_cmd()
-            .args(["-s", &self.serial, "push", local, remote])
+            .args(["-s", &self.serial, "push", local, &temp])
             .output()
-            .await
-            .context("无法执行 adb push")?;
-        if !out.status.success() {
-            return Err(anyhow!(
-                "adb push 失败: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+            .await?;
+        let result = if out.status.success() {
+            self.rename(&temp, remote).await
+        } else {
+            Err(anyhow!("adb push failed"))
+        };
+        if let Err(e) = result {
+            let _ = self
+                .execute_command(&format!("rm -f -- {}", shell_quote(&temp)))
+                .await;
+            return Err(e);
         }
         on_progress(total, total);
         Ok(total)
@@ -344,57 +356,74 @@ impl AdbClient {
         let total = self.remote_size(remote).await;
         on_progress(0, total);
 
+        let path = std::path::Path::new(local);
+        anyhow::ensure!(!path.is_symlink() && !path.is_dir(), "expected a file");
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let tmp = tempfile::NamedTempFile::new_in(dir)?;
         let out = adb_cmd()
-            .args(["-s", &self.serial, "pull", remote, local])
+            .args(["-s", &self.serial, "pull", remote])
+            .arg(tmp.path())
             .output()
-            .await
-            .context("无法执行 adb pull")?;
-        if !out.status.success() {
-            return Err(anyhow!(
-                "adb pull 失败: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        let got = tokio::fs::metadata(local)
-            .await
-            .map(|m| m.len())
-            .unwrap_or(total);
+            .await?;
+        anyhow::ensure!(out.status.success(), "adb pull failed");
+        let got = tmp.path().metadata()?.len();
+        anyhow::ensure!(
+            total == 0 || total == got,
+            "device file changed during transfer"
+        );
+        tmp.persist(path)?;
         on_progress(got, got.max(total));
         Ok(got)
     }
 
-    /// 读取远端文件全部内容到内存(`adb exec-out cat`,二进制安全)。
+    /// Bound previews while reading, even when the device reports no size.
     pub async fn read_file(&self, remote: &str) -> Result<Vec<u8>> {
-        let out = adb_cmd()
-            .args(["-s", &self.serial, "exec-out", "cat", remote])
-            .output()
-            .await
-            .context("无法执行 adb exec-out cat")?;
-        if !out.status.success() {
-            return Err(anyhow!(
-                "读取远端文件失败: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(out.stdout)
+        use crate::ssh::transfer::PREVIEW_MAX;
+        let mut child = adb_cmd()
+            .args([
+                "-s",
+                &self.serial,
+                "exec-out",
+                &format!("cat -- {}", shell_quote(remote)),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut bytes = Vec::new();
+        child
+            .stdout
+            .take()
+            .context("missing adb stdout")?
+            .take(PREVIEW_MAX + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= PREVIEW_MAX,
+            "preview exceeds 4 MiB; use download"
+        );
+        anyhow::ensure!(child.wait().await?.success(), "device read failed");
+        Ok(bytes)
     }
 
-    /// 把字节写入远端文件:先落本地临时文件,再 `adb push`(二进制安全)。
     pub async fn write_file(&self, data: &[u8], remote: &str) -> Result<u64> {
-        let tmp = std::env::temp_dir().join(format!(
-            "rshell-adb-{}.tmp",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        tokio::fs::write(&tmp, data)
-            .await
-            .context("无法写入临时文件")?;
-        let local = tmp.to_string_lossy().to_string();
-        let result = self.push(&local, remote, |_, _| {}).await;
-        let _ = tokio::fs::remove_file(&tmp).await;
-        result
+        use std::io::Write;
+        anyhow::ensure!(
+            data.len() as u64 <= crate::ssh::transfer::PREVIEW_MAX,
+            "content too large"
+        );
+        let mut tmp = tempfile::NamedTempFile::new()?;
+        tmp.write_all(data)?;
+        tmp.flush()?;
+        self.push(
+            tmp.path().to_str().context("invalid temporary directory")?,
+            remote,
+            |_, _| {},
+        )
+        .await
     }
 }
 
@@ -443,7 +472,9 @@ pub async fn connect_device(host_port: &str) -> Result<String> {
     if lower.contains("connected to") || lower.contains("already connected") {
         Ok(trimmed.to_string())
     } else if trimmed.is_empty() {
-        Err(anyhow!("adb connect 无输出:确认设备地址与网络 adb(5555)已开启"))
+        Err(anyhow!(
+            "adb connect 无输出:确认设备地址与网络 adb(5555)已开启"
+        ))
     } else {
         Err(anyhow!("连接失败: {}", trimmed))
     }
@@ -500,6 +531,7 @@ fn parse_android_ls(output: &str) -> Vec<SftpEntry> {
             size,
             permissions: permissions.to_string(),
             modified_unix: 0,
+            owner: Some(format!("{}/{}", fields[2], fields[3])),
         });
     }
 
@@ -534,7 +566,11 @@ lrwxrwxrwx  1 root  root         7 2024-06-01 12:02 latest -> release
         let link = entries.iter().find(|e| e.is_symlink).unwrap();
         assert_eq!(link.name, "latest");
         // 含空格的文件名完整保留。
-        assert!(entries.iter().any(|e| e.name == "hello world.txt" && e.size == 123));
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "hello world.txt" && e.size == 123)
+        );
     }
 
     #[test]

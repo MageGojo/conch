@@ -8,10 +8,39 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+/.build-cache/
 *.local
 target
 dist
 .qoder
+
+# Local connection stores, preferences, audit records and command history
+/data/
+workspace.json
+workspace.json.*
+workspace.sqlite3*
+mcp-audit.sqlite3*
+desktop-settings.json
+terminal-history.json
+topology-v1.json
+
+# Local environment files and private authentication material
+.env
+.env.*
+!.env.example
+!.env.sample
+.ssh/
+id_rsa
+id_ed25519
+id_ecdsa
+id_dsa
+*.key
+*.pem
+*.ppk
+*.p12
+*.pfx
+*.keychain-db
+*.mobileprovision
 
 # Bundled adb cache (populated by scripts/fetch_adb.sh at build time; ~20MB each)
 vendor/adb/

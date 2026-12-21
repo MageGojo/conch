@@ -1,0 +1,28 @@
+[package]
+name = "conch-desktop"
+version = "2.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-fast", "x11"] }
+nsh-platform-gpui = { version = "=0.10.1", default-features = false, features = ["js", "runtime-shaders"] }
+nsh-core = { version = "=0.10.1", default-features = false }
+nsh-base = { version = "=0.10.1", default-features = false }
+nsh-engine = { version = "=0.10.1", default-features = false, features = ["js-core"] }
+r-shell-core = { path = "../core" }
+serde_json.workspace = true
+serde.workspace = true
+shlex = "2.0.1"
+url = "2"
+vt100 = "0.18.1"
+portable-pty = "0.9"
+strsim = "0.11"
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[build-dependencies]
+nsh-base = { version = "=0.10.1", default-features = false }
+nsh-bundler = "=0.10.1"

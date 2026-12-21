@@ -1,20 +1,16 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ConnectionStatus {
+    #[default]
     Disconnected,
     Connecting,
     Connected,
-}
-
-impl Default for ConnectionStatus {
-    fn default() -> Self {
-        Self::Disconnected
-    }
 }
 
 impl ConnectionStatus {
@@ -44,7 +40,11 @@ pub struct SavedConnection {
     pub description: String,
     #[serde(default = "default_auth_method", alias = "authMethod")]
     pub auth_method: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
+    pub(crate) vault_ref: Option<String>,
+    #[serde(skip)]
+    pub(crate) stored_password: bool,
+    #[serde(default, skip_serializing)]
     pub password: Option<String>,
     #[serde(
         default,
@@ -52,26 +52,25 @@ pub struct SavedConnection {
         skip_serializing_if = "Option::is_none"
     )]
     pub private_key_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub passphrase: Option<String>,
     #[serde(default)]
     pub status: ConnectionStatus,
 }
 
 impl SavedConnection {
-    /// Generate a unique connection id based on the current timestamp.
     pub fn new_id() -> String {
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or_default();
-        format!("ssh-{millis}")
+        format!("ssh-{}", Uuid::new_v4())
     }
 
+    pub fn is_ftp(&self) -> bool {
+        matches!(self.protocol.as_str(), "FTP" | "FTPS")
+    }
     /// Canonical auth-method label: either `publickey` or `password`.
     pub fn normalize_auth_method(auth_method: &str) -> &'static str {
         match auth_method {
             "publickey" | "public_key" => "publickey",
+            "agent" => "agent",
             _ => "password",
         }
     }
@@ -80,6 +79,7 @@ impl SavedConnection {
     pub fn sanitized(&self) -> Value {
         json!({
             "connection_id": self.id,
+            "protocol": self.protocol,
             "name": self.name,
             "host": self.host,
             "username": self.username,
@@ -89,7 +89,7 @@ impl SavedConnection {
             "tags": self.tags,
             "description": self.description,
             "status": self.status.label(),
-            "has_password": self.password.as_ref().map(|v| !v.is_empty()).unwrap_or(false),
+            "has_password": self.stored_password || self.password.as_ref().is_some_and(|v| !v.is_empty()),
             "has_private_key_path": self
                 .private_key_path
                 .as_ref()
@@ -123,6 +123,8 @@ pub struct TerminalTab {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PersistedWorkspace {
     #[serde(default)]
+    pub named_groups: Vec<String>,
+    #[serde(default)]
     pub connections: Vec<SavedConnection>,
     #[serde(default)]
     pub tabs: Vec<TerminalTab>,
@@ -134,22 +136,16 @@ pub struct PersistedWorkspace {
 
 impl PersistedWorkspace {
     pub fn normalized(mut self) -> Self {
-        // Keep SSH and ADB connections; drop any other (legacy) protocol.
         self.connections.retain(|connection| {
-            connection.protocol.eq_ignore_ascii_case("SSH")
-                || connection.protocol.eq_ignore_ascii_case("ADB")
+            matches!(
+                connection.protocol.to_ascii_uppercase().as_str(),
+                "SSH" | "ADB" | "FTP" | "FTPS"
+            )
         });
-
         for connection in &mut self.connections {
-            connection.protocol = if connection.protocol.eq_ignore_ascii_case("ADB") {
-                "ADB".to_string()
-            } else {
-                "SSH".to_string()
-            };
-            connection.auth_method = match connection.auth_method.as_str() {
-                "publickey" | "public_key" => "publickey".to_string(),
-                _ => "password".to_string(),
-            };
+            connection.protocol.make_ascii_uppercase();
+            connection.auth_method =
+                SavedConnection::normalize_auth_method(&connection.auth_method).to_owned();
             if connection.folder.trim().is_empty() {
                 connection.folder = "All Connections".to_string();
             }
@@ -190,6 +186,7 @@ impl Default for PersistedWorkspace {
     /// (Previously this seeded a demo host, which must never ship to end users.)
     fn default() -> Self {
         Self {
+            named_groups: Vec::new(),
             connections: Vec::new(),
             tabs: Vec::new(),
             active_connection_id: None,
@@ -236,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_non_ssh_connections_after_import() {
+    fn keeps_legacy_ftp_connections_and_ids_after_import() {
         let workspace = serde_json::from_str::<PersistedWorkspace>(
             r#"{
                 "connections": [
@@ -263,8 +260,9 @@ mod tests {
         .unwrap()
         .normalized();
 
-        assert_eq!(workspace.connections.len(), 1);
+        assert_eq!(workspace.connections.len(), 2);
         assert_eq!(workspace.connections[0].id, "ssh-1");
-        assert_eq!(workspace.active_connection_id.as_deref(), Some("ssh-1"));
+        assert!(workspace.connections[1].is_ftp());
+        assert_eq!(workspace.active_connection_id.as_deref(), Some("ftp-1"));
     }
 }

@@ -10,6 +10,10 @@ use tokio::sync::RwLock;
 
 pub use crate::ssh::{AuthMethod, SftpEntry, SshConfig};
 
+pub mod forward;
+pub mod session;
+pub mod transfer;
+
 use crate::adb::AdbClient;
 use crate::pty::PtySession;
 use crate::ssh::SshClient;
@@ -223,14 +227,14 @@ impl NativeConnectionManager {
         if let Ok(Ok(probe)) = tokio::time::timeout(
             Duration::from_secs(8),
             client.execute_command_timeout(
-                "uname -s 2>/dev/null; test -d /var/jb && echo __HAS_JB__",
+                "uname -s 2>/dev/null; uname -m 2>/dev/null; if test -d /var/jb || test -d /System/Library/CoreServices/SpringBoard.app; then echo __MOBILE_DARWIN__; fi",
                 Duration::from_secs(8),
             ),
         )
         .await
         {
             let probe = probe.to_ascii_lowercase();
-            if probe.contains("darwin") || probe.contains("__has_jb__") {
+            if probe.lines().any(|l|l=="__mobile_darwin__" || l.starts_with("iphone") || l.starts_with("ipad") || l.starts_with("ipod")) {
                 profile.ios = true;
             }
         }
@@ -247,7 +251,8 @@ impl NativeConnectionManager {
         } else {
             self.exec_profiles.write().await.remove(&connection_id);
         }
-        self.insert_backend(connection_id, Backend::Ssh(client)).await;
+        self.insert_backend(connection_id, Backend::Ssh(client))
+            .await;
         Ok(())
     }
 
@@ -274,7 +279,8 @@ impl NativeConnectionManager {
     pub async fn create_adb_connection(&self, connection_id: String, serial: String) -> Result<()> {
         let mut client = AdbClient::new(serial);
         client.connect().await?;
-        self.insert_backend(connection_id, Backend::Adb(client)).await;
+        self.insert_backend(connection_id, Backend::Adb(client))
+            .await;
         Ok(())
     }
 
@@ -327,36 +333,46 @@ impl NativeConnectionManager {
                     let _ = tokio::time::timeout(Duration::from_secs(3), guard.disconnect()).await;
                 }
                 Err(_) => {
-                    eprintln!(
-                        "[ssh] close_connection: abandoning '{connection_id}' (lock busy)"
-                    );
+                    eprintln!("[ssh] close_connection: abandoning '{connection_id}' (lock busy)");
                 }
             }
         }
         Ok(())
     }
 
-    pub async fn execute_command(&self, connection_id: &str, command: &str) -> Result<String> {
-        let wrapped = {
-            let profiles = self.exec_profiles.read().await;
-            match profiles.get(connection_id) {
-                Some(profile) if profile.needs_wrap() => {
-                    crate::ios_ssh::wrap_command(command, profile)
-                }
-                _ => command.to_string(),
+    pub async fn execute_result(
+        &self,
+        connection_id: &str,
+        command: &str,
+    ) -> Result<crate::command::CommandResult> {
+        let client = self.client(connection_id).await?;
+        let guard = client.read().await;
+        match &*guard {
+            Backend::Adb(c) => c.execute_result(command).await,
+            Backend::Ssh(c) => {
+                let profile = self
+                    .exec_profiles
+                    .read()
+                    .await
+                    .get(connection_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let (wrapped, marker) = crate::ios_ssh::prepare(command, &profile);
+                let challenge = marker.as_deref().zip(profile.elevate_password.as_deref());
+                c.execute_result(&wrapped, Duration::from_secs(45), challenge)
+                    .await
             }
-        };
-        self.execute_command_raw(connection_id, &wrapped).await
+        }
+    }
+
+    pub async fn execute_command(&self, connection_id: &str, command: &str) -> Result<String> {
+        self.execute_result(connection_id, command).await?.checked()
     }
 
     /// Run a remote command **without** applying the session's iOS/elevate
     /// [`ExecProfile`](crate::ios_ssh::ExecProfile). Used by stats collectors
     /// (their scripts are self-contained and elevate quoting would break them).
-    pub async fn execute_command_raw(
-        &self,
-        connection_id: &str,
-        command: &str,
-    ) -> Result<String> {
+    pub async fn execute_command_raw(&self, connection_id: &str, command: &str) -> Result<String> {
         // Clone the Arc so we don't hold the connections-map lock across exec.
         let backend = {
             let connections = self.connections.read().await;
@@ -388,8 +404,8 @@ impl NativeConnectionManager {
         connection_id: &str,
     ) -> Result<crate::monitor::StatsSnapshot> {
         use crate::monitor::{
-            darwin_stats_command, parse_darwin_snapshot, parse_snapshot,
-            parse_windows_snapshot, stats_command, windows_stats_command, StatsPlatform,
+            StatsPlatform, darwin_stats_command, parse_darwin_snapshot, parse_snapshot,
+            parse_windows_snapshot, stats_command, windows_stats_command,
         };
 
         // Fast path: platform already known for this connection.
@@ -483,13 +499,50 @@ impl NativeConnectionManager {
         }
     }
 
+    pub async fn sample_stats(&self, id: &str) -> Result<crate::monitor::SystemStats> {
+        let first = self.fetch_system_snapshot(id).await?;
+        let since = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let next = self.fetch_system_snapshot(id).await?;
+        Ok(crate::monitor::SystemStats::from_samples(
+            Some(&first),
+            &next,
+            since.elapsed().as_secs_f64(),
+        ))
+    }
+
     pub async fn list_directory(
         &self,
         connection_id: &str,
         path: &str,
     ) -> Result<Vec<RemoteFileEntry>> {
+        match self.sftp_list(connection_id, path).await {
+            Ok(rows) => {
+                return Ok(rows
+                    .into_iter()
+                    .filter(|r| r.name != "." && r.name != "..")
+                    .map(|r| RemoteFileEntry {
+                        kind: if r.is_symlink {
+                            RemoteFileKind::Symlink
+                        } else if r.is_dir {
+                            RemoteFileKind::Directory
+                        } else {
+                            RemoteFileKind::File
+                        },
+                        name: r.name,
+                        permissions: r.permissions,
+                        size: r.size.to_string(),
+                        modified: r.modified_unix.to_string(),
+                    })
+                    .collect());
+            }
+            Err(error) if !error.to_string().to_ascii_lowercase().contains("subsystem") => {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
         let command = format!(
-            "LC_ALL=C ls -la --time-style=long-iso {}",
+            "LC_ALL=C ls -la --time-style=long-iso -- {}",
             shell_quote(path)
         );
         let output = self.execute_command(connection_id, &command).await?;
@@ -643,6 +696,13 @@ impl NativeConnectionManager {
     /// IDs of all currently open live sessions.
     pub async fn list_connection_ids(&self) -> Vec<String> {
         self.connections.read().await.keys().cloned().collect()
+    }
+
+    /// Return exclusive ownership of a PTY to an interactive desktop tab.
+    pub async fn lease_pty(&self, id: &str, cols: u32, rows: u32) -> Result<PtySession> {
+        let backend = self.client(id).await?;
+        let guard = backend.read().await;
+        guard.create_pty_session(cols, rows).await
     }
 
     pub async fn start_pty_session(&self, connection_id: &str, cols: u32, rows: u32) -> Result<()> {

@@ -9,7 +9,7 @@
 //! 的哨兵:
 //!
 //! ```sh
-//! { cd <cwd> 2>/dev/null; <command>; } 2>&1; __rsrc=$?; printf '\x1e%s\x1e%s\x1e' "$__rsrc" "$(pwd)"
+//! { if ! cd <cwd>; then <report failure and exit>; fi; <command>; } 2>&1; __rsrc=$?; printf '\x1e%s\x1e%s\x1e' "$__rsrc" "$(pwd)"
 //! ```
 //!
 //! - `{ …; } 2>&1` 把组内 stderr 并进 stdout(SSH `execute_command` 只捕获 stdout,
@@ -66,12 +66,17 @@ pub fn wrap_posix(cwd: &str, command: &str) -> String {
     let cd = if cwd.trim().is_empty() {
         String::new()
     } else {
-        format!("cd {} 2>/dev/null; ", shell_quote(cwd))
+        // Never run a relative command in the login directory if the
+        // previous command's directory has disappeared.
+        format!(
+            "if ! cd {} 2>/dev/null; then printf '工作目录已失效，未执行命令。\\n\\0361\\036%s\\036' \"$(pwd)\"; exit 0; fi; ",
+            shell_quote(cwd)
+        )
     };
     // 注意:format! 里 `{{`/`}}` 是字面花括号;`\\036` 让最终字符串含「反斜杠+036」,
     // 交给远端 printf 解释成八进制 036(= 0x1E)。
     format!(
-        "{{ {cd}{command}; }} 2>&1; __rsrc=$?; printf '\\036%s\\036%s\\036' \"$__rsrc\" \"$(pwd)\""
+        "{{ {cd}{command}\n}} 2>&1; __rsrc=$?; printf '\\036%s\\036%s\\036' \"$__rsrc\" \"$(pwd)\""
     )
 }
 
@@ -92,7 +97,10 @@ pub fn wrap_powershell(cwd: &str, command: &str) -> String {
     let cd = if cwd.trim().is_empty() {
         String::new()
     } else {
-        format!("try{{Set-Location -LiteralPath {}}}catch{{}}; ", ps_quote(cwd))
+        format!(
+            "try{{Set-Location -LiteralPath {} -ErrorAction Stop}}catch{{[Console]::Out.Write('工作目录已失效，未执行命令。'+[char]30+'1'+[char]30+(Get-Location).Path+[char]30);exit 0}}; ",
+            ps_quote(cwd)
+        )
     };
     let mut s = String::new();
     s.push_str("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ");
@@ -102,7 +110,9 @@ pub fn wrap_powershell(cwd: &str, command: &str) -> String {
     // 否则表格输出会膨胀(每行被补到几千字符)。
     s.push_str("$o=(& {");
     s.push_str(inner);
-    s.push_str("} 2>&1 | Out-String -Stream -Width 512 | ForEach-Object {$_.TrimEnd()}) -join [char]10; ");
+    s.push_str(
+        "} 2>&1 | Out-String -Stream -Width 512 | ForEach-Object {$_.TrimEnd()}) -join [char]10; ",
+    );
     s.push_str("$ok=$?; $c=$LASTEXITCODE; if($null -eq $c){if($ok){$c=0}else{$c=1}}; ");
     s.push_str(
         "[Console]::Out.Write($o+[char]30+[string]$c+[char]30+(Get-Location).Path+[char]30); ",
@@ -121,25 +131,25 @@ pub fn parse_outcome(raw: &str, fallback_cwd: &str) -> BlockOutcome {
     if parts.len() >= 4 {
         let n = parts.len();
         let trailing = parts[n - 1];
-        let pwd = parts[n - 2].trim();
+        let pwd = parts[n - 2]; // A trailing space can be part of a real directory name.
         let rc = parts[n - 3].trim();
         // 哨兵完整性:trailing 应为空白,rc 应能解析成整数。
-        if trailing.trim().is_empty() {
-            if let Ok(code) = rc.parse::<i32>() {
-                // body = 末尾三段之前的全部(若 body 自身含 MARKER 则原样拼回)。
-                let body = parts[..n - 3].join(&MARKER.to_string());
-                let cwd = if pwd.is_empty() {
-                    fallback_cwd.to_string()
-                } else {
-                    pwd.to_string()
-                };
-                return BlockOutcome {
-                    body,
-                    exit_code: code,
-                    cwd,
-                    had_marker: true,
-                };
-            }
+        if trailing.trim().is_empty()
+            && let Ok(code) = rc.parse::<i32>()
+        {
+            // body = 末尾三段之前的全部(若 body 自身含 MARKER 则原样拼回)。
+            let body = parts[..n - 3].join(&MARKER.to_string());
+            let cwd = if pwd.is_empty() {
+                fallback_cwd.to_string()
+            } else {
+                pwd.to_string()
+            };
+            return BlockOutcome {
+                body,
+                exit_code: code,
+                cwd,
+                had_marker: true,
+            };
         }
     }
     BlockOutcome {
@@ -153,14 +163,23 @@ pub fn parse_outcome(raw: &str, fallback_cwd: &str) -> BlockOutcome {
 /// 在**本机**(运行 GUI 的这台电脑)跑一条命令块。
 ///
 /// 用 `$SHELL -c <wrapped>`(缺省 `/bin/sh`)执行 [`wrap_posix`] 包装后的片段,
-/// 故同样支持 `cd` 跨块持久 + 退出码 + stderr 合并。仅 POSIX(macOS / Linux)。
+/// Windows 使用 PowerShell；两种包装都保留工作目录、退出码和输出。
 pub async fn run_local(cwd: &str, command: &str) -> Result<BlockOutcome> {
+    #[cfg(not(windows))]
     let wrapped = wrap_posix(cwd, command);
+    #[cfg(not(windows))]
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "/bin/sh".to_string());
 
+    #[cfg(windows)]
+    let output = tokio::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(wrap_powershell(cwd, command))
+        .output()
+        .await?;
+    #[cfg(not(windows))]
     let output = tokio::process::Command::new(&shell)
         .arg("-c")
         .arg(&wrapped)
@@ -201,7 +220,8 @@ mod tests {
     fn wrap_blank_command_is_noop() {
         let w = wrap_posix("/x", "   ");
         // 命令位被替换为 `:`,不会产生 `{ ; }`。
-        assert!(w.contains("{ cd '/x' 2>/dev/null; :; }"));
+        assert!(w.contains("cd '/x' 2>/dev/null;"));
+        assert!(w.contains("fi; :\n}"));
     }
 
     #[test]
@@ -280,6 +300,7 @@ mod tests {
         assert_eq!(out.cwd, "/");
     }
 
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn run_local_echo_captures_output_and_exit() {
         let out = run_local("/", "echo block-term-ok").await.unwrap();
@@ -290,6 +311,7 @@ mod tests {
         assert_eq!(out.cwd, "/");
     }
 
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn run_local_nonzero_exit_is_reported() {
         let out = run_local("/", "false").await.unwrap();
@@ -297,6 +319,7 @@ mod tests {
         assert_ne!(out.exit_code, 0);
     }
 
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn run_local_cd_persists_into_cwd() {
         // 用户命令里的 cd 应反映到结果 cwd(供下一块沿用)。
@@ -304,5 +327,29 @@ mod tests {
         assert!(out.body.contains("moved"));
         assert_eq!(out.exit_code, 0);
         assert_eq!(out.cwd, "/usr");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn local_powershell_returns_cwd_and_output() {
+        let out = run_local("", "Write-Output block-term-ok").await.unwrap();
+        assert!(out.had_marker && !out.cwd.is_empty());
+        assert!(out.body.contains("block-term-ok"));
+        assert_eq!(out.exit_code, 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn missing_cwd_never_falls_through_to_another_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("gone");
+        let out = run_local(missing.to_str().unwrap(), "echo SHOULD_NOT_RUN")
+            .await
+            .unwrap();
+        assert!(out.had_marker && out.exit_code != 0);
+        assert!(!out.body.contains("SHOULD_NOT_RUN"));
+        assert!(out.body.contains("未执行"));
+        let ok = run_local("", "echo ok; # comment").await.unwrap();
+        assert!(ok.had_marker && ok.exit_code == 0);
     }
 }

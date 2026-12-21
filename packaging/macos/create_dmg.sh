@@ -29,21 +29,21 @@ if [ "$VERSION" = "main" ] || [ -z "$VERSION" ]; then
 fi
 
 # Locate the release binary (per-target dir first, then plain release dir).
-BIN_DIR="$ROOT/cli/target/$TARGET/release"
-if [ ! -d "$BIN_DIR" ]; then
-  BIN_DIR="$ROOT/cli/target/release"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+MAIN_BIN="$TARGET_DIR/$TARGET/release/r-shell"
+if [ ! -x "$MAIN_BIN" ]; then
+  MAIN_BIN="$TARGET_DIR/release/r-shell"
 fi
-MAIN_BIN="$BIN_DIR/r-shell"
 if [ ! -x "$MAIN_BIN" ]; then
   echo "missing release binary at $MAIN_BIN" >&2
   exit 1
 fi
 
-WORK="$DIST/macos-$TARGET"
+mkdir -p "$DIST"
+WORK="$(mktemp -d "$DIST/macos.XXXXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
 DMG_ROOT="$WORK/dmgroot"
-
-rm -rf "$WORK" "$OUTPUT_DMG"
-mkdir -p "$DMG_ROOT" "$DIST"
+mkdir "$DMG_ROOT"
 
 # Stage the binary and supporting files into the DMG root.
 cp "$MAIN_BIN" "$DMG_ROOT/r-shell"
@@ -87,5 +87,4 @@ hdiutil create \
   -format UDZO \
   "$OUTPUT_DMG"
 
-rm -rf "$WORK"
 echo "created $OUTPUT_DMG"

@@ -22,7 +22,7 @@ pub const DEFAULT_FOLDER: &str = "All Connections";
 /// "not set".
 #[derive(Clone, Debug, Default)]
 pub struct NewConnection {
-    /// "SSH" (default) or "ADB". Empty / unknown values are treated as "SSH".
+    /// SSH (default), ADB, FTP or explicit FTPS.
     pub protocol: String,
     pub name: String,
     pub host: String,
@@ -46,7 +46,7 @@ pub struct NewConnection {
 /// `tags`, which can be set to empty intentionally.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectionPatch {
-    /// `Some("ADB"|"SSH")` switches the protocol; `None` leaves it unchanged.
+    /// `Some("ADB"|"SSH"|"FTP"|"FTPS")` switches the protocol; `None` leaves it unchanged.
     pub protocol: Option<String>,
     pub name: Option<String>,
     pub host: Option<String>,
@@ -61,14 +61,26 @@ pub struct ConnectionPatch {
     pub passphrase: Option<String>,
 }
 
+fn normalize_protocol(raw: &str) -> Result<&'static str> {
+    Ok(match raw.trim().to_ascii_uppercase().as_str() {
+        "" | "SSH" => "SSH",
+        "ADB" => "ADB",
+        "FTP" => "FTP",
+        "FTPS" => "FTPS",
+        _ => bail!("不支持的连接协议"),
+    })
+}
+
 /// Build a validated [`SavedConnection`] from a [`NewConnection`] (no I/O).
 pub fn build_connection(input: NewConnection) -> Result<SavedConnection> {
-    let protocol = if input.protocol.eq_ignore_ascii_case("ADB") {
-        "ADB"
-    } else {
-        "SSH"
-    };
-
+    let protocol = normalize_protocol(&input.protocol)?;
+    if matches!(protocol, "FTP" | "FTPS")
+        && (!input.auth_method.is_empty() && input.auth_method != "password"
+            || input.private_key_path.is_some()
+            || input.passphrase.is_some())
+    {
+        bail!("FTP 仅支持账号和口令");
+    }
     let name = input.name.trim().to_string();
     let host = input.host.trim().to_string();
     let username = input.username.trim().to_string();
@@ -84,6 +96,8 @@ pub fn build_connection(input: NewConnection) -> Result<SavedConnection> {
     let folder = input.folder.trim();
     Ok(SavedConnection {
         id: SavedConnection::new_id(),
+        vault_ref: None,
+        stored_password: false,
         name,
         host,
         port: input.port,
@@ -107,11 +121,18 @@ pub fn build_connection(input: NewConnection) -> Result<SavedConnection> {
 /// Apply a [`ConnectionPatch`] to a connection in place.
 pub fn apply_patch(connection: &mut SavedConnection, patch: ConnectionPatch) -> Result<()> {
     if let Some(protocol) = patch.protocol {
-        connection.protocol = if protocol.eq_ignore_ascii_case("ADB") {
-            "ADB".to_string()
-        } else {
-            "SSH".to_string()
-        };
+        let next = normalize_protocol(&protocol)?;
+        if next != connection.protocol && (connection.is_ftp() || matches!(next, "FTP" | "FTPS")) {
+            bail!("请新建连接切换 FTP 协议，避免复用其他服务的凭据");
+        }
+        connection.protocol = next.into();
+    }
+    if connection.is_ftp()
+        && (patch.auth_method.as_ref().is_some_and(|a| a != "password")
+            || patch.private_key_path.is_some()
+            || patch.passphrase.is_some())
+    {
+        bail!("FTP 仅支持账号和口令");
     }
     if let Some(name) = patch.name {
         let name = name.trim();
@@ -184,46 +205,40 @@ pub fn remove_from(workspace: &mut PersistedWorkspace, id: &str) -> Result<Saved
     Ok(removed)
 }
 
-/// Create a connection and persist it to `workspace.json`. The new connection is
-/// also marked active. Returns the stored connection (with its generated id).
 pub fn add(input: NewConnection) -> Result<SavedConnection> {
-    let connection = build_connection(input)?;
-    let mut workspace = storage::load_workspace();
-    workspace.connections.push(connection.clone());
-    workspace.active_connection_id = Some(connection.id.clone());
-    storage::save_workspace(&workspace)?;
-    Ok(connection)
+    storage::insert(build_connection(input)?)
 }
 
-/// Apply a patch to an existing connection and persist. Returns the updated copy.
 pub fn update(id: &str, patch: ConnectionPatch) -> Result<SavedConnection> {
-    let mut workspace = storage::load_workspace();
-    let connection = workspace
-        .connections
-        .iter_mut()
-        .find(|connection| connection.id == id)
-        .ok_or_else(|| anyhow!("SSH connection not found: {id}"))?;
-    apply_patch(connection, patch)?;
-    let updated = connection.clone();
-    storage::save_workspace(&workspace)?;
-    Ok(updated)
+    storage::patch(id, patch)
 }
 
-/// Remove a connection by id and persist. Returns the removed connection.
 pub fn remove(id: &str) -> Result<SavedConnection> {
-    let mut workspace = storage::load_workspace();
-    let removed = remove_from(&mut workspace, id)?;
-    storage::save_workspace(&workspace)?;
-    Ok(removed)
+    storage::remove(id)
 }
 
-/// Look up a saved connection by id from the local `workspace.json`.
+pub fn select<'a>(
+    rows: &'a [SavedConnection],
+    reference: &str,
+    by_name: bool,
+) -> Result<&'a SavedConnection> {
+    let mut candidates = rows
+        .iter()
+        .filter(|c| c.id == reference || (by_name && c.name == reference));
+    let first = candidates
+        .next()
+        .ok_or_else(|| anyhow!("saved connection not found"))?;
+    if candidates.next().is_some() {
+        bail!("ambiguous connection; use its unique ID");
+    }
+    Ok(first)
+}
+
 pub fn find(id: &str) -> Result<SavedConnection> {
-    storage::load_workspace()
-        .connections
-        .into_iter()
-        .find(|connection| connection.id == id)
-        .ok_or_else(|| anyhow!("SSH connection not found: {id}"))
+    storage::resolve(id, false)
+}
+pub fn resolve(reference: &str) -> Result<SavedConnection> {
+    storage::resolve(reference, true)
 }
 
 /// Build a connectable [`SshConfig`] from a saved connection, using only stored
@@ -232,7 +247,37 @@ pub fn find(id: &str) -> Result<SavedConnection> {
 /// Password auth with no stored password is an error: the caller should ask the
 /// user to set one in the connection settings.
 pub fn build_ssh_config(connection: &SavedConnection, insecure: bool) -> Result<SshConfig> {
+    build_route(connection, insecure, &mut Vec::new())
+}
+
+fn build_route(
+    connection: &SavedConnection,
+    insecure: bool,
+    seen: &mut Vec<String>,
+) -> Result<SshConfig> {
+    if !connection.protocol.eq_ignore_ascii_case("ssh") {
+        bail!("requires an SSH connection")
+    }
+    if seen.len() >= 5 || seen.contains(&connection.id) {
+        bail!("cyclic or excessive SSH jump chain")
+    }
+    seen.push(connection.id.clone());
+    let hops = connection
+        .tags
+        .iter()
+        .filter_map(|t| t.strip_prefix("jump:"))
+        .collect::<Vec<_>>();
+    if hops.len() > 1 {
+        bail!("only one direct jump host per connection")
+    }
+    let jump = if let Some(reference) = hops.first() {
+        let gateway = resolve(reference.trim())?;
+        Some(Box::new(build_route(&gateway, false, seen)?))
+    } else {
+        None
+    };
     let auth_method = match SavedConnection::normalize_auth_method(&connection.auth_method) {
+        "agent" => AuthMethod::Agent,
         "publickey" => {
             let key_path = connection
                 .private_key_path
@@ -264,6 +309,7 @@ pub fn build_ssh_config(connection: &SavedConnection, insecure: bool) -> Result<
         port: connection.port,
         username: connection.username.clone(),
         auth_method,
+        jump,
         insecure,
     })
 }

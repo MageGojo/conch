@@ -85,7 +85,10 @@ impl LocalCollector {
                 used_kb: total_kb.saturating_sub(avail_kb),
             });
         }
-        disks.sort_by(|a, b| b.total_kb.cmp(&a.total_kb));
+        #[cfg(target_os = "macos")]
+        crate::monitor::sort_darwin_disks(&mut disks);
+        #[cfg(not(target_os = "macos"))]
+        disks.sort_by_key(|a| std::cmp::Reverse(a.total_kb));
         disks.dedup_by(|a, b| a.mount == b.mount);
         if let Some(primary) = disks.first() {
             snap.disk_total_kb = primary.total_kb;

@@ -8,7 +8,7 @@
        - Windows:近满幅(砖≈96%)、适中圆角;
   3. 扇出到 macOS AppIcon.appiconset 的各尺寸 PNG + Windows app_icon.ico。
 
-用法: python3 scripts/gen_icons.py [源图路径]
+用法: python3 scripts/gen_icons.py [新源图路径]。默认复用仓库内已裁好的正方形源图。
 """
 import sys
 from pathlib import Path
@@ -16,11 +16,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-    Path.home()
-    / ".cursor/projects/Users-shcodegojo-Project/assets/conch_icon.png"
-)
 BRAND_DIR = ROOT / "desktop/assets/branding"
+SQUARE_SRC = BRAND_DIR / "conch_icon_source_square.png"
 MAC_SET = ROOT / "desktop/macos/Runner/Assets.xcassets/AppIcon.appiconset"
 WIN_ICO = ROOT / "desktop/windows/runner/resources/app_icon.ico"
 
@@ -59,18 +56,21 @@ def rounded(square: Image.Image, canvas: int, margin_frac: float,
 
 
 def main() -> None:
-    if not SRC.exists():
-        sys.exit(f"source image not found: {SRC}")
+    source = Path(sys.argv[1]) if len(sys.argv) > 1 else SQUARE_SRC
+    if not source.is_file():
+        sys.exit(f"source image not found: {source}")
     BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
-    src = Image.open(SRC).convert("RGB")
-    square = crop_tile(src)
+    with Image.open(source) as image:
+        square = image.convert("RGB")
+    if source.resolve() != SQUARE_SRC.resolve():
+        square = crop_tile(square)
+        square.save(SQUARE_SRC)
 
     mac_master = rounded(square, 1024, margin_frac=0.098, radius_frac=0.224)
     win_master = rounded(square, 1024, margin_frac=0.012, radius_frac=0.16)
     mac_master.save(BRAND_DIR / "conch_icon_macos.png")
     win_master.save(BRAND_DIR / "conch_icon_windows.png")
-    square.save(BRAND_DIR / "conch_icon_source_square.png")
     print(f"masters -> {BRAND_DIR}")
 
     for size in MAC_SIZES:

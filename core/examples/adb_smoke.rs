@@ -2,7 +2,6 @@
 //! 已授权的 ADB 设备跑一遍 终端 / 文件 / 监控,验证 Stage 8 的 ADB 通道在真机可用。
 //!
 //! 用法:`cargo run -p r-shell-core --example adb_smoke -- <host:port>`
-//! 例:  `cargo run -p r-shell-core --example adb_smoke -- 192.168.0.101:45593`
 //!
 //! 设备需已授权(`adb devices` 显示 `device`)。本 example 不写仓库代码、可随时删。
 
@@ -15,16 +14,20 @@ const CID: &str = "adb-smoke";
 
 #[tokio::main]
 async fn main() {
-    let serial = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "192.168.0.101:45593".to_string());
+    let Some(serial) = std::env::args().nth(1).filter(|s| !s.trim().is_empty()) else {
+        eprintln!("用法: adb_smoke <host:port>");
+        std::process::exit(2);
+    };
 
     println!("== R-Shell ADB 真机冒烟 ==  serial = {serial}\n");
 
     let mgr = NativeConnectionManager::new();
 
     // ── 连接(走 AdbClient::connect:adb connect + 校验 device 状态 + harden) ──
-    match mgr.create_adb_connection(CID.to_string(), serial.clone()).await {
+    match mgr
+        .create_adb_connection(CID.to_string(), serial.clone())
+        .await
+    {
         Ok(()) => println!("[连接] OK —— 设备已授权,已执行强制开发者模式(harden)"),
         Err(e) => {
             eprintln!("[连接] 失败: {e:#}");
@@ -68,10 +71,7 @@ async fn main() {
     // ── 文件:写内存→读回(write_file_from_bytes / read_file_to_memory) ──
     section("文件 写入→读回(内存)");
     let remote = "/sdcard/rshell_adb_smoke.txt";
-    let payload = format!(
-        "R-Shell ADB smoke @ {}\n中文行 OK\n",
-        chrono_like_now()
-    );
+    let payload = format!("R-Shell ADB smoke @ {}\n中文行 OK\n", chrono_like_now());
     match mgr
         .write_file_from_bytes(CID, remote, payload.as_bytes())
         .await
@@ -114,29 +114,26 @@ async fn main() {
         {
             Ok(n) => {
                 let back = std::fs::read(&tmp_local_down).unwrap_or_default();
-                println!(
-                    "  download {} 字节, 与上传一致: {}",
-                    n,
-                    back == blob
-                );
+                println!("  download {} 字节, 与上传一致: {}", n, back == blob);
             }
             Err(e) => eprintln!("  download 失败: {e:#}"),
         }
         // 清理设备上的测试文件
-        run_cmd(&mgr, "rm -f /sdcard/rshell_adb_smoke.bin /sdcard/rshell_adb_smoke.txt").await;
+        run_cmd(
+            &mgr,
+            "rm -f /sdcard/rshell_adb_smoke.bin /sdcard/rshell_adb_smoke.txt",
+        )
+        .await;
     }
 
     // ── 监控:fetch_system_snapshot ×2 → SystemStats(CPU%/网速需两帧) ──
     section("监控 fetch_system_snapshot");
-    match (
-        mgr.fetch_system_snapshot(CID).await,
-        {
-            let started = Instant::now();
-            tokio::time::sleep(Duration::from_millis(900)).await;
-            let second = mgr.fetch_system_snapshot(CID).await;
-            second.map(|s| (s, started.elapsed().as_secs_f64()))
-        },
-    ) {
+    match (mgr.fetch_system_snapshot(CID).await, {
+        let started = Instant::now();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let second = mgr.fetch_system_snapshot(CID).await;
+        second.map(|s| (s, started.elapsed().as_secs_f64()))
+    }) {
         (Ok(first), Ok((second, elapsed))) => {
             let stats = SystemStats::from_samples(Some(&first), &second, elapsed);
             print_stats(&stats);
@@ -176,7 +173,12 @@ async fn main() {
             }
             let hit = acc.contains("PTY_MARK_42");
             println!("  发送 `echo PTY_MARK_$((6*7))`,捕获到 `PTY_MARK_42`: {hit}");
-            let preview: String = acc.replace('\r', "").lines().take(6).collect::<Vec<_>>().join(" | ");
+            let preview: String = acc
+                .replace('\r', "")
+                .lines()
+                .take(6)
+                .collect::<Vec<_>>()
+                .join(" | ");
             println!("  PTY 输出预览: {preview}");
             let _ = mgr.close_pty(&pty_id).await;
         }

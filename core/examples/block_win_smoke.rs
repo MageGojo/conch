@@ -11,11 +11,16 @@ use r_shell_core::native_backend::NativeConnectionManager;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let id = args.next().unwrap_or_else(|| "ssh-1782117733340".to_string());
+    let id = args
+        .next()
+        .unwrap_or_else(|| "ssh-1782117733340".to_string());
     let command = args.next().unwrap_or_else(|| "ls".to_string());
 
     let conn = connections::find(&id)?;
-    println!("连接: {} ({}@{}:{})", conn.name, conn.username, conn.host, conn.port);
+    println!(
+        "连接: {} ({}@{}:{})",
+        conn.name, conn.username, conn.host, conn.port
+    );
 
     let config = connections::build_ssh_config(&conn, false)?;
     let mgr = NativeConnectionManager::new();
@@ -33,7 +38,9 @@ async fn main() -> anyhow::Result<()> {
                 oc.had_marker, oc.exit_code, body
             );
         }
-        Err(e) => println!("  执行返回 Err: {e}  ← 这正是你看到的「Command failed with code: Some(1)」"),
+        Err(e) => {
+            println!("  执行返回 Err: {e}  ← 这正是你看到的「Command failed with code: Some(1)」")
+        }
     }
 
     println!("\n== ② PowerShell 包装(本次修复)==");

@@ -1,0 +1,315 @@
+import { cleanup, Clipboard, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Collapsible } from "nsh/base";
+import { Activity } from "./Activity";
+import { Acp } from "./Acp";
+import { acp, acpGrant, grant as mcpGrant, service as mcpService, manageAcp, acpBusy, agentTab, showAgent, mcpBusy, toggleMcp } from "./workspace";
+import { Button, Divider, Dot, Field } from "./Controls";
+import { type Glyph, Icon } from "./Icon";
+import { card, center, colors as c, fill, heading, label, row } from "./theme";
+import { action, call, change, chooseConnection, selected, machine, manage, name, notice, preferences, service } from "./workspace";
+
+// Localize the enabled router entries, not a second definition of available tools.
+const labels: Record<string, [Glyph, string]> = {
+  ssh_session_open: ["cable", "打开或复用持久会话"],
+  ssh_stats: ["monitor", "读取资源快照（只读）"],
+  ssh_exec: ["terminal", "在已建立的会话上执行命令"],
+  ssh_read_file: ["file", "读取远程文件"],
+  ssh_write_file: ["file", "写入或覆盖远程文件"],
+  ssh_list_dir: ["folder", "列出远程目录"],
+  ssh_sessions_list: ["cable", "列出当前活跃会话"],
+  ssh_session_close: ["cable", "关闭持久会话"],
+  r_shell_ssh_connections_list: ["server", "列出已保存的连接（脱敏）"],
+  r_shell_ssh_connection_create: ["server", "创建并保存连接"],
+  r_shell_ssh_connection_update: ["server", "更新已保存的连接"],
+  r_shell_ssh_connection_delete: ["server", "删除已保存的连接"],
+  r_shell_ssh_tabs_list: ["terminal", "列出已打开的终端标签"],
+};
+const order = Object.keys(labels);
+const entries = () =>
+  [...service().tools].sort(([a], [b]) => {
+    const rank = (key: string) => order.includes(key) ? order.indexOf(key) : order.length;
+    return rank(a) - rank(b);
+  });
+
+function Tool(p: { tool: [string, string]; index: number }) {
+  const [name, description] = p.tool;
+  const [icon, title] = labels[name] || ["terminal", description];
+  const small = () => windowSize().width < 935;
+  return (
+    <View
+      testID={"tool-" + name}
+      style={{
+        ...row,
+        minHeight: 55,
+        paddingHorizontal: 16,
+        gap: 13,
+        borderTopColor: c().subtle,
+        borderTopWidth: p.index ? 1 : 0,
+      }}
+      hoverStyle={{ backgroundColor: c().hover }}
+    >
+      <View style={{ ...center, width: 30, height: 30, borderRadius: 8, backgroundColor: c().soft }}>
+        <Icon name={icon} color={c().accent} size={15} />
+      </View>
+      <View
+        style={{
+          ...fill,
+          flexDirection: small() ? "column" : "row",
+          alignItems: small() ? "flex-start" : "center",
+          gap: small() ? 3 : 16,
+          paddingVertical: small() ? 10 : 0,
+        }}
+      >
+        <Text
+          selectable
+          style={{ width: small() ? "100%" : 241, fontWeight: "600", fontSize: 13, color: c().fg }}
+        >
+          {name}
+        </Text>
+        {!small() ? <View style={{ width: 1, height: 16, backgroundColor: c().subtle }} /> : null}
+        <Text style={{ color: c().text, fontSize: 13, flexShrink: 1 }}>{title}</Text>
+      </View>
+    </View>
+  );
+}
+
+function Endpoint(p: { text: string; title: string }) {
+  function copy() {
+    action("copy", async () => {
+      const result = await Clipboard.writeText(p.text);
+      if (result === "failed") throw Error("复制失败");
+      notice.set("已复制" + p.title);
+    });
+  }
+  return (
+    <View style={{ ...row, gap: 10 }}>
+      <Text style={{ ...label(), width: 67, fontWeight: "600" }}>{p.title}</Text>
+      <View
+        style={{
+          ...fill,
+          borderWidth: 1,
+          borderColor: c().subtle,
+          backgroundColor: c().input,
+          paddingHorizontal: 12,
+          height: 38,
+          borderRadius: 8,
+          justifyContent: "center",
+        }}
+      >
+        <Text selectable numberOfLines={1} style={{ fontSize: 13, color: c().accent }}>{p.text}</Text>
+      </View>
+      <Button text={"复制" + p.title} iconOnly icon="copy" click={copy} />
+    </View>
+  );
+}
+
+function Uptime() {
+  const since = Date.now() - (service().uptime || 0) * 1000;
+  const elapsed = signal(Math.floor((Date.now() - since) / 1000));
+  const timer = setInterval(() => elapsed.set(Math.floor((Date.now() - since) / 1000)), 1000);
+  cleanup(() => clearInterval(timer));
+  const format = () =>
+    [Math.floor(elapsed() / 3600), Math.floor(elapsed() / 60) % 60, elapsed() % 60]
+      .map((n) => String(n).padStart(2, "0")).join(":");
+  return <Text style={label()}>{format()}</Text>;
+}
+
+function Access(p:{inbound?:boolean}){
+  const grant=p.inbound?acpGrant:mcpGrant;
+  const service=p.inbound?acp:mcpService;
+  const now=()=>service().grant||grant();
+  const toggle=(id:string)=>{
+    if(!id)return;
+    const before=grant().targets;
+    grant.set({...grant(), targets:before.includes(id)?before.filter(v=>v!==id):[...before,id]});
+  };
+  const copyToken=()=>action("copy-token",async()=>{
+    const token=await call<string>(p.inbound?"acp":"mcp",{action:"copyToken"});
+    const status=await Clipboard.writeText(token);
+    if(status==="failed")throw Error("复制失败");
+    notice.set("访问令牌已复制，请仅交给本次授权的客户端");
+  });
+  return <View style={{gap:9}}>
+    <Text style={label()}>{"本次授权 · "+now().minutes+" 分钟 · "+(now().targets.map(id=>name(id)).join("、")||"尚未允许任何连接")}</Text>
+    {service().running?<View style={{gap:8}}>
+      <View style={{...row,gap:8,flexWrap:"wrap"}}>
+        <Text style={label()}>{now().client+" · 停止服务立即撤销授权"}</Text>
+        <Button id={p.inbound?"copy-acp-token":"copy-token"} compact text="复制访问令牌" icon="key" kind="accent" click={copyToken}/>
+      </View>
+    </View>:<View style={{gap:8}}>
+      <View style={{...row,gap:8,flexWrap:"wrap"}}>
+        <View style={{...fill,minWidth:100}}><Field hint="客户端名称" value={grant().client} change={v=>grant.set({...grant(),client:v})}/></View>
+        <Button id={p.inbound?"choose-acp":"choose-mcp"} text={machine(selected()) ? name(selected()) : "选择连接"} icon="server" compact
+          kind="accent" click={chooseConnection}/>
+        {machine(selected()) ? <Button id={p.inbound?"acp-grant":"grant-target"} text={grant().targets.includes(selected())?"移除选中连接":"授权选中连接"}
+          kind="accent" click={()=>toggle(selected())}/> : null}
+        {[15,30,60].map(n=><Button compact text={n+" 分钟"} kind={grant().minutes===n?"accent":"plain"} click={()=>grant.set({...grant(),minutes:n})}/>)}
+      </View>
+      <Field hint="可选：远程可读目录（绝对路径，留空仅巡检）" value={grant().root||""} change={v=>grant.set({...grant(),root:v||null,write:!!v&&grant().write})}/>
+      <View style={{...row,gap:8,flexWrap:"wrap"}}>
+        <Text style={label()}>逐次审批</Text>
+        <Button compact text="执行命令" kind={grant().exec?"danger":"plain"} click={()=>grant.set({...grant(),exec:!grant().exec})}/>
+        {grant().root?<Button compact text="写入文件" kind={grant().write?"danger":"plain"} click={()=>grant.set({...grant(),write:!grant().write})}/>:null}
+        {!p.inbound?<Button compact text="管理连接" kind={grant().manage?"danger":"plain"} click={()=>grant.set({...grant(),manage:!grant().manage})}/>:null}
+        <Button compact text="重置为只读" click={()=>grant.set({...grant(),root:null,targets:[],exec:false,write:false,manage:false})}/>
+      </View>
+    </View>}
+  </View>;
+}
+
+function ProtocolMode() {
+  const mode = () => service().running ? service().mode : preferences().mcpMode;
+  return (
+    <View style={{ ...row, flexWrap: "wrap", gap: 8 }}>
+      <Text style={{ ...label(), width: 67, fontWeight: "600" }}>协议模式</Text>
+      {service().running
+        ? (
+          <Text style={label()}>
+            {mode() === "stateless" ? "仅新版 · 无状态" : "自动兼容"} · 停止后可切换
+          </Text>
+        )
+        : (
+          <View style={{ ...row, gap: 6 }}>
+            <Button
+              compact
+              text="自动兼容"
+              id="mcp-compatible"
+              kind={mode() === "compatible" ? "accent" : "plain"}
+              click={() => change({ mcpMode: "compatible" })}
+            />
+            <Button
+              compact
+              text="仅新版 · 无状态"
+              id="mcp-stateless"
+              kind={mode() === "stateless" ? "accent" : "plain"}
+              click={() => change({ mcpMode: "stateless" })}
+            />
+          </View>
+        )}
+      <View style={fill} />
+      <Text style={{ ...label(), color: c().muted }}>{service().protocol || ""}</Text>
+    </View>
+  );
+}
+
+function ServiceCard() {
+  const stdio = signal(false);
+  const running = () => service().running;
+  return (
+    <View style={{ ...card(), padding: 20, gap: 16 }}>
+      <View style={{ ...row, gap: 10, flexWrap: "wrap" }}>
+        <Text style={label()}>Streamable HTTP · 仅本机</Text>
+        {running() ? <Uptime /> : null}
+        <View style={fill}/>
+        <Button compact text={preferences().autoMcp?"随应用启动：开":"随应用启动：关"}
+          id="auto-mcp" kind={preferences().autoMcp?"accent":"plain"}
+          click={()=>change({autoMcp:!preferences().autoMcp})}/>
+      </View>
+      <Divider />
+      <ProtocolMode />
+      <Access />
+      <Endpoint title="MCP 端点" text={service().url} />
+      <View
+        role="button"
+        onPress={() => stdio.set(!stdio())}
+        style={{ ...row, gap: 5, cursor: "pointer" }}
+      >
+        <Icon name={stdio() ? "down" : "right"} size={14} />
+        <Text style={label()}>使用 stdio 连接</Text>
+      </View>
+      {stdio()
+        ? (
+          <Endpoint
+            title="本机命令"
+            text={"r-shell mcp --stdio" + (preferences().mcpMode === "stateless" ? " --stateless" : "")}
+          />
+        )
+        : null}
+    </View>
+  );
+}
+
+function McpBody() {
+  const expanded = signal(!service().running);
+  return (
+    <Scroll smoothWheel testID="mcp-page" style={fill} contentStyle={{ padding: 18, gap: 14 }}>
+      <Each of={service().pending||[]} key={p=>p.request}>{(p)=>
+        <View style={{...card(),padding:12,gap:8}}>
+          <Text style={heading()}>{p().client+" · "+p().tool}</Text>
+          <Text selectable style={label()}>{JSON.stringify(p().summary)}</Text>
+          <View style={{...row,gap:6}}>
+            <Button id={"mcp-deny-"+p().request} text="拒绝" click={()=>manage("deny",p().request)}/>
+            <Button id={"mcp-allow-"+p().request} text="仅允许这一次" kind="danger" click={()=>manage("approve",p().request)}/>
+          </View>
+        </View>
+      }</Each>
+      <View style={{ ...row, gap: 10 }}>
+        <Text style={{ ...heading(), fontSize: 15 }}>服务信息与授权</Text>
+        <Text numberOfLines={1} style={{...label(),...fill}}>
+          {service().running ? service().url : "仅本机 · HTTP / stdio"}
+        </Text>
+        <Button id="service-details" compact text={expanded() ? "收起" : "展开"}
+          icon={expanded() ? "up" : "down"} click={() => expanded.set(!expanded())}/>
+      </View>
+      <Collapsible open={expanded()} reveal content={<ServiceCard/>}/>
+      <Activity />
+      <View style={{ ...row, gap: 9, marginTop: 5 }}>
+        <Text style={heading()}>可用工具</Text>
+        <Text style={{ fontSize: 12, color: c().muted }}>(Available Tools)</Text>
+        <View style={fill} />
+        <View
+          style={{
+            ...center,
+            height: 23,
+            paddingHorizontal: 11,
+            borderRadius: 12,
+            backgroundColor: c().tint,
+          }}
+        >
+          <Text style={{ fontSize: 11, fontWeight: "600", color: c().accent }}>
+            {service().tools.length + " 个工具"}
+          </Text>
+        </View>
+      </View>
+      <View style={{ ...card(), overflow: "hidden" }}>
+        <Each of={entries()} key={(tool) => tool[0]}>
+          {(tool, index) => <Tool tool={tool()} index={index()} />}
+        </Each>
+      </View>
+    </Scroll>
+  );
+}
+
+// Status and control belong to the fixed header, never to a conditional
+// service card or its scroll viewport.
+export function Mcp() {
+  const mcp=()=>agentTab()==="MCP";
+  return <View style={fill}>
+    <View style={{...row,flexWrap:"wrap",paddingHorizontal:16,paddingVertical:11,gap:8,
+      borderBottomWidth:1,borderColor:c().subtle}}>
+      <Button id="tab-mcp" icon="network" text="MCP 服务" kind={mcp()?"accent":"plain"} click={()=>showAgent("MCP")}/>
+      <Button id="tab-acp" icon="terminal" text="ACP 服务" kind={!mcp()?"accent":"plain"} click={()=>showAgent("ACP")}/>
+      <View style={fill}/>
+      <Dot online={mcp()?service().running:acp().running}/>
+      <Text style={label()}>{mcp()?(service().running?"运行中":"已停止"):(acp().running?"等待调用":"已停止")}</Text>
+      {mcp()?<Button id="toggle-mcp" text={mcpBusy()?"处理中…":service().running?"停止 MCP":"启动 MCP"}
+        icon={service().running?"stop":"play"} kind={service().running?"danger":"primary"} click={toggleMcp}/>
+        : <Button id={acp().running?"acp-stop":"acp-start"} text={acpBusy()?"处理中…":acp().running?"停止 ACP":"启动 ACP"}
+          kind={acp().running?"danger":"primary"} icon={acp().running?"stop":"play"}
+          click={()=>manageAcp(acp().running?"stop":"start")}/>}
+    </View>
+    {mcp()?<McpBody/>:<Acp access={<Access inbound/>} approvals={<View style={{gap:8}}>
+      <Each of={acp().pending||[]} key={p=>p.request}>{(p)=>
+        <View style={{...card(),padding:12,gap:8}}>
+          <Text style={heading()}>{p().client+" · "+p().tool}</Text>
+          <Text selectable style={label()}>{JSON.stringify(p().summary)}</Text>
+          <View style={{...row,gap:6}}>
+            <Button id={"acp-deny-"+p().request} text="拒绝" click={()=>manageAcp("deny",p().request)}/>
+            <Button id={"acp-allow-"+p().request} text="仅允许这一次" kind="danger" click={()=>manageAcp("approve",p().request)}/>
+          </View>
+        </View>
+      }</Each>
+
+        </View>}/>}
+  </View>;
+}

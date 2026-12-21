@@ -1,0 +1,21 @@
+[package]
+name = "rsa"
+version = "0.10.0"
+publish = false
+edition = "2024"
+description = "Conch build adapter for the desktop JS engine's legacy optional feature name"
+
+# Exact commit from rsa 0.10.0 .cargo_vcs_info.json. A separate source keeps
+# the registry patch from resolving back to itself. No local cryptography.
+[dependencies]
+upstream = { package = "rsa", git = "https://github.com/RustCrypto/RSA", rev = "48270237f4cd9c75ed511f1079518369f2213892", default-features = false }
+
+[features]
+default = ["upstream/default"]
+sha2 = ["upstream/pkcs1v15"]
+pkcs1v15 = ["upstream/pkcs1v15"]
+encoding = ["upstream/encoding"]
+getrandom = ["upstream/getrandom"]
+std = ["upstream/std"]
+serde = ["upstream/serde"]
+pkcs5 = ["upstream/pkcs5"]

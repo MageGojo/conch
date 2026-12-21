@@ -4,9 +4,10 @@
   "version": "2.1.0",
   "scripts": {
     "dev": "cargo run --manifest-path cli/Cargo.toml",
-    "build": "cargo build --manifest-path cli/Cargo.toml",
-    "test": "cargo test --manifest-path cli/Cargo.toml",
-    "check": "cargo check --manifest-path cli/Cargo.toml",
+    "desktop": "cargo run --locked -p conch-desktop",
+    "build": "cargo build --locked --workspace",
+    "test": "cargo test --locked --workspace",
+    "check": "cargo check --locked --workspace --all-targets",
     "fmt": "cargo fmt --manifest-path cli/Cargo.toml",
     "version:patch": "node scripts/bump-version.mjs patch",
     "version:minor": "node scripts/bump-version.mjs minor",

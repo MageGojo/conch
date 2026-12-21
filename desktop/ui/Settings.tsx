@@ -1,0 +1,107 @@
+import { Office } from "./Office";
+import { signal, Scroll, Text, View } from "nsh";
+import { Button, Divider, Field } from "./Controls";
+import { Icon } from "./Icon";
+import { card, colors as c, fill, heading, label, row } from "./theme";
+import { change, preferences, call, action, notice, refresh, service, showAgent, toggleMcp } from "./workspace";
+
+function Choice(
+  p: { title: string; values: number[]; value: number; unit: string; update: (n: number) => void },
+) {
+  return (
+    <View style={{ ...row, flexWrap: "wrap", gap: 7, paddingVertical: 16 }}>
+      <Text style={{ color: c().fg, fontSize: 14, flex: 1, minWidth: 104 }}>{p.title}</Text>
+      {p.values.map((n) => (
+        <Button
+          text={String(n) + p.unit}
+          kind={p.value === n ? "accent" : "plain"}
+          click={() => p.update(n)}
+        />
+      ))}
+    </View>
+  );
+}
+function ImportProfiles(){
+  const path=signal(""), preview=signal<{count:number;names:string[];digest:string}|null>(null);
+  function submit(){
+    const file=path(), approval=preview()?.digest;
+    action("import-ssh",async()=>{
+      const result=await call<{count:number;names:string[];digest:string}>("importOpenSSH",{path:file,approval:approval||null});
+      if(!approval){if(path()===file)preview.set(result);return;}
+      preview.set(null);notice.set("已导入 "+result.count+" 个连接");await refresh();
+    });
+  }
+  return <View style={{...card(),padding:18,gap:10}}>
+    <Text style={heading()}>导入 OpenSSH 连接</Text>
+    <Text style={label()}>仅读取静态 Host 配置，不执行脚本。重名时取消整批导入，不覆盖原连接。</Text>
+    <Field value={path()} hint="配置文件完整路径" change={v=>{path.set(v);preview.set(null);}}/>
+    {preview()?<Text style={label()}>{preview()!.names.join("、")}</Text>:null}
+    <Button kind="accent" text={preview()?"确认导入 "+preview()!.count+" 个连接":"预览连接"} click={submit}/>
+  </View>;
+}
+export function Settings() {
+  return (
+    <Scroll smoothWheel testID="settings-page" style={fill} contentStyle={{ padding: 24, gap: 18 }}>
+      <Text style={{ ...heading(), fontSize: 20 }}>设置</Text>
+      <View style={{ ...card(), paddingHorizontal: 20 }}>
+        <View style={{ ...row, paddingVertical: 16, gap: 8 }}>
+          <View style={{ ...fill, gap: 6 }}>
+            <Text style={{ color: c().fg, fontSize: 14 }}>外观</Text>
+            <Text style={label()}>切换后立即生效并保存</Text>
+          </View>
+          <Button
+            id="theme-light"
+            text="浅色"
+            icon="sun"
+            kind={preferences().theme === "light" ? "accent" : "plain"}
+            click={() => change({ theme: "light" })}
+          />
+          <Button
+            id="theme-dark"
+            text="深色"
+            icon="moon"
+            kind={preferences().theme === "dark" ? "accent" : "plain"}
+            click={() => change({ theme: "dark" })}
+          />
+        </View>
+        <Divider />
+        <Choice
+          title="监控采样间隔"
+          values={[1, 3, 5, 10]}
+          value={preferences().seconds}
+          unit=" 秒"
+          update={(seconds) => change({ seconds })}
+        />
+        <Divider />
+        <Choice
+          title="终端字号"
+          values={[12, 14, 16, 18, 20]}
+          value={preferences().font}
+          unit=""
+          update={(font) => change({ font })}
+        />
+      </View>
+      <View style={{ ...card(), padding: 18, gap: 10 }}>
+        <View style={{...row,gap:10,flexWrap:"wrap"}}>
+          <Icon name="network" color={c().accent} size={18} />
+          <Text style={{...label(),flex:1}}>MCP 服务 · {service().running?"已开启":"已关闭"}</Text>
+          <Button id="settings-toggle-mcp" compact text={service().running?"停止 MCP":"启动 MCP"} kind={service().running?"danger":"primary"} click={toggleMcp}/>
+          <Button compact text="MCP 操作记录" click={()=>showAgent("MCP")}/>
+          <Button compact text="ACP 服务" click={()=>showAgent("ACP")}/>
+        </View>
+        <Divider/>
+        <View style={{...row,gap:12}}>
+        <Icon name="network" color={c().accent} size={18} />
+        <Text style={{ color: c().fg, fontSize: 14, flex: 1 }}>启动应用时开启 MCP</Text>
+        <Button
+          text={preferences().autoMcp ? "已开启" : "已关闭"}
+          kind={preferences().autoMcp ? "accent" : "plain"}
+          click={() => change({ autoMcp: !preferences().autoMcp })}
+        />
+        </View>
+      </View>
+      <ImportProfiles />
+      <Office />
+    </Scroll>
+  );
+}

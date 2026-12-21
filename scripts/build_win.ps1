@@ -1,13 +1,4 @@
-<#
-  在 Windows 上编译 Conch 桌面版 (Flutter + Rust) release,并实现「零环境交付」:
-  把 VC++ 2015-2022 运行时 DLL 一起拷到发布目录(与 .exe 同级),最后压成 zip。
-
-  干净的目标机没装 VC++ Redistributable 时,flutter_windows.dll 与 MSVC 编译的
-  Rust *.dll 会因缺 msvcp140*/vcruntime140* 而双击闪退;本脚本把这些运行时一并打包,
-  让成品双击即用、无需安装任何环境。
-
-  用法(在 Win 机仓库根执行): powershell -ExecutionPolicy Bypass -File scripts\build_win.ps1
-#>
+# Native NSH / GPUI Fast (Windows x64).
 #requires -Version 5
 $ErrorActionPreference = 'Stop'
 
@@ -17,16 +8,16 @@ Write-Host "== repo:    $repo"
 Write-Host "== desktop: $desktop"
 
 # 1) 编译 release
-Push-Location $desktop
+Push-Location $repo
 try {
-  flutter build windows --release
-  if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed ($LASTEXITCODE)" }
+  cargo build --locked --release -p conch-desktop --target-dir target
+  if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 } finally {
   Pop-Location
 }
-
-$rel = Join-Path $desktop 'build\windows\x64\runner\Release'
-if (-not (Test-Path $rel)) { throw "Release dir not found: $rel" }
+$rel = Join-Path $repo ('target\windows-stage-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $rel | Out-Null
+Copy-Item (Join-Path $repo 'target\release\conch-desktop.exe') (Join-Path $rel 'Conch.exe')
 Write-Host "== release: $rel"
 
 # 2) 定位 VS 的 VC++ 可再分发 DLL 副本(优先官方 Redist,兜底 System32)
@@ -88,7 +79,7 @@ foreach ($f in 'adb.exe','AdbWinApi.dll','AdbWinUsbApi.dll') {
 }
 
 # 3) 压缩成交付 zip
-$dist = Join-Path $repo 'dist'
+$dist = Join-Path $repo 'dist\native'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $zip = Join-Path $dist 'Conch-windows-x64.zip'
 if (Test-Path $zip) { Remove-Item $zip -Force }
@@ -98,8 +89,7 @@ $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host "ZIP_READY $zip ($size MB)"
 
 # 4) 生成 NSIS 安装器(装完即用:桌面/开始菜单快捷方式 + 注册卸载项;Release 自带运行时)
-$verLine = Select-String -Path (Join-Path $desktop 'pubspec.yaml') -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)'
-$ver = if ($verLine) { $verLine.Matches[0].Groups[1].Value } else { '1.0.0' }
+$ver = (Get-Content -Raw (Join-Path $repo 'package.json') | ConvertFrom-Json).version
 
 $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
 if (-not $makensis) {

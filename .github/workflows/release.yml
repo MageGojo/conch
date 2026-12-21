@@ -36,6 +36,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Go for embedded Linux services
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: core/server/go.sum
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -44,11 +50,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: './cli -> target'
           key: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --manifest-path cli/Cargo.toml --target ${{ matrix.target }}
+        run: cargo build --locked --release -p r-shell --target ${{ matrix.target }}
 
       - name: Package macOS DMG
         if: runner.os == 'macOS'
@@ -83,7 +88,7 @@ jobs:
           $root = (Resolve-Path ".").Path
           $stage = "$root\dist\stage"
           New-Item -ItemType Directory -Force "$root\dist", $stage | Out-Null
-          Copy-Item "cli/target/${{ matrix.target }}/release/r-shell.exe" "$stage\"
+          Copy-Item "target/${{ matrix.target }}/release/r-shell.exe" "$stage\"
           Copy-Item "README.md" "$stage\" -ErrorAction SilentlyContinue
           Copy-Item "LICENSE" "$stage\" -ErrorAction SilentlyContinue
 

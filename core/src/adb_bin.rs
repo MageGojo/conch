@@ -48,11 +48,11 @@ fn resolve() -> Option<PathBuf> {
     }
 
     // 2) 随应用内嵌(零环境交付的主路径)。
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(p) = bundled_under(&exe).into_iter().find(|p| p.is_file()) {
-            prepare_bundled(&p);
-            return Some(p);
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(p) = bundled_under(&exe).into_iter().find(|p| p.is_file())
+    {
+        prepare_bundled(&p);
+        return Some(p);
     }
 
     // 3) Android SDK 环境变量。
@@ -147,10 +147,10 @@ fn common_dirs() -> Vec<PathBuf> {
 #[cfg(unix)]
 fn prepare_bundled(p: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = std::fs::metadata(p) {
-        if meta.permissions().mode() & 0o111 == 0 {
-            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
-        }
+    if let Ok(meta) = std::fs::metadata(p)
+        && meta.permissions().mode() & 0o111 == 0
+    {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
     }
     #[cfg(target_os = "macos")]
     {

@@ -19,6 +19,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Go for embedded Linux services
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: core/server/go.sum
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -26,29 +32,33 @@ jobs:
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './cli -> target'
 
       - name: Install build dependencies (Linux)
         if: matrix.platform == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev
+          sudo apt-get install -y build-essential pkg-config libssl-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libasound2-dev libvulkan-dev clang cmake
 
       - name: Check formatting
-        working-directory: cli
-        run: cargo fmt --check
-        continue-on-error: true
+        run: cargo fmt --all -- --check
 
       - name: Build
-        working-directory: cli
-        run: cargo build --verbose
+        run: cargo build --locked --workspace --all-targets
 
       - name: Run tests
-        working-directory: cli
-        run: cargo test --verbose
+        run: cargo test --locked --workspace
 
       - name: Run clippy
-        working-directory: cli
-        run: cargo clippy -- -D warnings
-        continue-on-error: true
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Cross-entry regression suite
+        if: runner.os != 'Windows'
+        run: |
+          python3 scripts/check_mcp.py target/debug/r-shell
+          python3 scripts/check_workspace.py target/debug/r-shell
+
+      - name: Dependency advisories
+        if: runner.os == 'Linux'
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

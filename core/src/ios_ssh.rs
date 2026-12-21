@@ -9,8 +9,7 @@
 use crate::model::SavedConnection;
 
 /// Jailbreak-friendly PATH prefix (rootless Procursus + legacy binpack).
-pub const IOS_JAILBREAK_PATH: &str =
-    "/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/iosbinpack64/usr/bin:/iosbinpack64/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+pub const IOS_JAILBREAK_PATH: &str = "/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/iosbinpack64/usr/bin:/iosbinpack64/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// How (if at all) to escalate before running a remote command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,10 +81,7 @@ impl ExecProfile {
             })
             .unwrap_or(ElevateMethod::None);
 
-        let elevate_password = connection
-            .password
-            .clone()
-            .filter(|p| !p.is_empty());
+        let elevate_password = connection.password.clone().filter(|p| !p.is_empty());
 
         Self {
             ios,
@@ -119,59 +115,35 @@ pub fn shell_single_quote(input: &str) -> String {
     out
 }
 
-/// Wrap `command` according to `profile` so it is safe to pass to SSH `exec`.
-///
-/// Order: elevate(inner) → PATH export around the whole thing when `ios`.
-/// The result is always a single string suitable for `sh -c`-style exec.
-pub fn wrap_command(command: &str, profile: &ExecProfile) -> String {
-    if !profile.needs_wrap() {
-        return command.to_string();
-    }
-
-    let elevated = match profile.elevate {
-        ElevateMethod::None => command.to_string(),
-        ElevateMethod::Su => {
+/// Secrets travel on the SSH channel only after a separate sudo challenge.
+pub fn prepare(command: &str, profile: &ExecProfile) -> (String, Option<String>) {
+    let mut marker = None;
+    let mut text = match profile.elevate {
+        ElevateMethod::None => command.to_owned(),
+        ElevateMethod::Su if !profile.ios => format!("su root -c {}", shell_single_quote(command)),
+        _ => {
             let quoted = shell_single_quote(command);
-            // Jailbreak iOS: interactive `su -` often errors with
-            // "failed to create session", and non-interactive `su` reads the
-            // password from /dev/tty (ignores stdin pipes) → MCP exec hangs
-            // forever. On iOS, elevate:su is therefore implemented with sudo -S.
-            if profile.ios {
-                match profile.elevate_password.as_deref() {
-                    Some(pass) if !pass.is_empty() => {
-                        let pass_q = shell_single_quote(pass);
-                        format!("printf '%s\\n' {pass_q} | sudo -S -p '' sh -c {quoted}")
-                    }
-                    _ => format!("sudo -n sh -c {quoted}"),
-                }
+            if profile
+                .elevate_password
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
+            {
+                let token = format!("conch-{}:", uuid::Uuid::new_v4());
+                let wrapped = format!("sudo -S -p '{token}' sh -c {quoted}");
+                marker = Some(token);
+                wrapped
             } else {
-                match profile.elevate_password.as_deref() {
-                    Some(pass) if !pass.is_empty() => {
-                        let pass_q = shell_single_quote(pass);
-                        format!("printf '%s\\n' {pass_q} | su root -c {quoted}")
-                    }
-                    _ => format!("su root -c {quoted}"),
-                }
-            }
-        }
-        ElevateMethod::Sudo => {
-            let quoted = shell_single_quote(command);
-            match profile.elevate_password.as_deref() {
-                Some(pass) if !pass.is_empty() => {
-                    let pass_q = shell_single_quote(pass);
-                    // -S read password from stdin; -p '' suppress prompt noise.
-                    format!("printf '%s\\n' {pass_q} | sudo -S -p '' sh -c {quoted}")
-                }
-                _ => format!("sudo -n sh -c {quoted}"),
+                format!("sudo -n sh -c {quoted}")
             }
         }
     };
-
     if profile.ios {
-        format!("export PATH={IOS_JAILBREAK_PATH}:$PATH; {elevated}")
-    } else {
-        elevated
+        text = format!("export PATH={IOS_JAILBREAK_PATH}:$PATH; {text}");
     }
+    (text, marker)
+}
+pub fn wrap_command(command: &str, profile: &ExecProfile) -> String {
+    prepare(command, profile).0
 }
 
 #[cfg(test)]
@@ -182,6 +154,8 @@ mod tests {
     fn conn(tags: &[&str], password: Option<&str>) -> SavedConnection {
         SavedConnection {
             id: "ssh-test".into(),
+            vault_ref: None,
+            stored_password: false,
             name: "ios".into(),
             host: "127.0.0.1".into(),
             port: 22,
@@ -200,7 +174,8 @@ mod tests {
 
     #[test]
     fn profile_from_ios_tags() {
-        let p = ExecProfile::from_connection(&conn(&["platform:ios", "elevate:su"], Some("alpine")));
+        let p =
+            ExecProfile::from_connection(&conn(&["platform:ios", "elevate:su"], Some("alpine")));
         assert!(p.ios);
         assert_eq!(p.elevate, ElevateMethod::Su);
         assert_eq!(p.elevate_password.as_deref(), Some("alpine"));
@@ -237,8 +212,8 @@ mod tests {
         // iOS must not pipe into `su` (tty hang / failed to create session).
         assert!(wrapped.contains("sudo -S"));
         assert!(!wrapped.contains("su root -c"));
-        assert!(wrapped.contains("printf"));
-        assert!(wrapped.contains("alpine"));
+        assert!(!wrapped.contains("printf"));
+        assert!(!wrapped.contains("alpine"));
         assert!(wrapped.contains(IOS_JAILBREAK_PATH));
     }
 
