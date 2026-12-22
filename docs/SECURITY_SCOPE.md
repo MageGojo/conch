@@ -12,6 +12,10 @@ SQLite 使用写事务和主键约束，口令保存在系统凭据库。旧文�
 
 ## 本机 SSH 客户端
 
+- 桌面主动建立 SSH 连接时，如果已信任的主机更换密钥，原生弹窗会显示主机、端口、原指纹和新指纹。先通过设备本机或其他可信渠道核对，确认后自动重连。只有新握手仍返回同一把公钥且信任文件没有被改动时，才会更新对应记录。取消、超时和不一致均不写入。CLI、MCP、ACP 和后台定时采样不代替用户确认。
+- iOS 回环连接按需启动本机 `iproxy`，只监听 IPv4 回环地址。旧备注中的数字映射继续生效，也可用 `usb-port:端口`、`usb-udid:设备标识` 指定目标。`usb:off` 表示使用已有的手动转发。不会执行备注内容，不接管外部进程。普通网络地址不自动启动转发。
+- 自动转发并不会配置手机或更改设备信任。设备未解锁、配对不可用或设备端 SSH 未响应时，转发进程即使已启动也无法完成登录。
+
 - `r-shell connections import-openssh <CONFIG>` 预览静态 Host。确认后用同一路径加 `--approve <DIGEST>` 整批导入。支持 HostName、User、Port、IdentityFile、引用同批别名的 ProxyJump 和全局 Host *。不运行配置脚本，不处理动态 Match 或 Include。
 - `r-shell shell -c <ID>`，或临时连接加 `--agent`、`--jump <GATEWAY_ID>`。已保存主机也可设置标签 `jump:<GATEWAY_ID>`。每跳校验主机密钥；核实指纹后再处理密钥变化。
 - `r-shell forward -c <ID> --listen 8080 --destination 127.0.0.1 --destination-port 80` 只在客户端回环监听，目标地址由 SSH 服务器访问。Ctrl-C 关闭转发和关联流。

@@ -122,3 +122,10 @@
 - The desktop reports whether a password is already stored without filling the editor with it. Blank credentials on MCP metadata updates are ignored. A host-key change fails before user authentication and reports the presented fingerprint. iOS loopback refusal points to the local port forward.
 - Isolated native restart exercise: fresh desktop process accepted both original tokens, denied cross-use, preserved a pause across restarts, rejected revoked credentials and refused a changed target. The test substituted an in-memory credential store and ephemeral loopback ports. Production Keychain prompts and physical phone logins are not covered by that test. The fresh packaged application opened with neither listener active.
 - Release tests: 158 passed on the clean project snapshot and 159 with the pre-existing local transport changes, 6 ignored in each. Strict Clippy, formatting and all-target checks passed on the clean snapshot.
+
+## 2026-12-22 — SSH host-key review and USB forwarding
+
+- A desktop-initiated SSH connection can request local confirmation on a changed host key. Cancellation, a stale record or a second identity change cannot write a replacement. A confirmed change is checked in a fresh handshake before password authentication. Existing host aliases and other port records are preserved. Background polling and headless clients cannot approve changes.
+- Local iOS profiles can start iproxy automatically. Port mappings come from validated tags, numeric legacy mappings or the default SSH port. Managed child handles are shared only for the same mapping, released by the last user and stopped on normal app exit. Unrelated listeners are left alone.
+- An isolated SSH server and a USB test double verified denial, successful password login after confirmation, a repeat login without prompting, port sharing, last-disconnect cleanup and collision handling. A native macOS test window showed the warning with both fingerprints. A device-side SSH service and a usable USB trust relationship remain prerequisites.
+- Clean release workspace: 162 tests passed, 6 ignored. All-target check, formatting and strict Clippy passed.

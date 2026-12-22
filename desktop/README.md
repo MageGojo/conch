@@ -85,7 +85,17 @@ For a one-off session choose **15**, **30** or **60** minutes. These credentials
 
 ### SSH login diagnostics
 
-A blank password field on an existing profile does not show the saved password. If the field reports a stored credential, leave it blank to preserve it. A failed host-key check occurs **before** password authentication. Confirm the host address and compare the presented fingerprint with one obtained independently on the device. Do not bypass verification. For an iOS connection via loopback, a refused local port means the USB forward must be checked first.
+A blank password field on an existing profile does not show the saved password. Leave it blank to keep the stored credential.
+
+If the server presents a different host key, Conch shows a native confirmation with the host, port and both SHA-256 fingerprints **before** password authentication. Check the new fingerprint on the device or through another trusted channel. Cancel leaves the local record alone. Confirming starts a fresh handshake: only the exact key shown can replace the previous record. Conch then continues with the original login method. A second change or concurrent edit stops the update. No command is replayed.
+
+### iPhone over USB
+
+For an iOS profile on loopback, Conch starts `iproxy` on demand and stops its own forward on the last disconnect. The application also releases managed forwards when quitting. The helper must be installed locally; macOS searches common Homebrew directories as well as PATH. Nothing is installed on the phone.
+
+- Profiles marked `ios` or `platform:ios` use device port 22 by default. Existing notes of the form `iproxy LOCAL→DEVICE` or `iproxy LOCAL:DEVICE` are recognized as numeric mappings. They are never executed.
+- Optional tags: `usb-port:44` selects a different device port, `usb-udid:DEVICE_ID` picks one phone when several are attached, and `usb:off` leaves forwarding to an external tool. An occupied port is never taken over.
+- A USB device must be accessible to the computer and running SSH on the selected device port. Detecting a USB cable does not prove that the device answered an SSH handshake.
 
 ## Code map
 
