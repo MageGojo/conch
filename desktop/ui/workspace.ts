@@ -17,6 +17,7 @@ export type Machine = {
   tags: string[];
   description: string;
   connected: boolean;
+  has_password?: boolean;
 };
 type McpMode = "compatible" | "stateless";
 type Preferences = {
@@ -37,9 +38,13 @@ export type Block = {
   correction?: string;
 };
 type Grant = {client:string; targets:string[]; root:string|null; exec:boolean; write:boolean; manage:boolean; minutes:number};
-export const grant=signal<Grant>({client:"local",targets:[],root:null,exec:false,write:false,manage:false,minutes:30});
+const emptyGrant=(inbound=false):Grant=>({
+  client:inbound?"external":"local",targets:[],root:null,exec:false,write:false,manage:false,minutes:0,
+});
+export const grant=signal<Grant>(emptyGrant());
 type Service = {
   revision?: number; waiting?:number;
+  saved?:boolean; autoStart?:boolean; warning?:string;
   grant?: Grant;
   pending?: {request:string;client:string;tool:string;summary:unknown}[];
   mode?: McpMode;
@@ -501,7 +506,7 @@ export async function connect(id: string, force = false, destination: Page = "�
     if (token !== selection || connecting() !== id) return;
     const raw = message(e), c = machine(id);
     problem.set({ id, raw, destination });
-    error.set(name(id) + " · " + connectionHelp(raw, c ? platform(c) : "SSH"));
+    error.set(name(id) + " · " + connectionHelp(raw, c ? platform(c) : "SSH", c?.host, c?.port));
   } finally {
     busy.delete(key);
     if (connecting() === id) {
@@ -699,35 +704,40 @@ export function showAgent(tab:"MCP"|"ACP"){
   else manageAcp("");
 }
 export const mcpBusy=signal(false), waiting=signal(0);
+type ServiceAction = "" | "restore" | "start" | "stop" | "revoke" | "auto" | "approve" | "deny";
+export const acp=signal<Service>({running:false,url:"stdio",tools:[]});
+export const acpGrant=signal<Grant>(emptyGrant(true));
+export const acpBusy=signal(false);
+export const acpWaiting=signal(0);
+
 function updateMcp(next:Service){
   service.set(next);
   waiting.set(next.pending?.length||0);
 }
-export function manage(op: "" | "start" | "stop" | "approve" | "deny", request="") {
-  return action("mcp", async () => {
-    if(op)mcpBusy.set(true);
+function control(inbound:boolean,op:ServiceAction,request:string){
+  const kind=inbound?"acp":"mcp", pending=inbound?acpBusy:mcpBusy;
+  const state=inbound?acp:service, draft=inbound?acpGrant:grant;
+  return action(kind,async()=>{
+    if(op)pending.set(true);
     try {
-      updateMcp(await call<Service>("mcp",{action:op,mode:preferences().mcpMode,grant:grant(),request}));
-    } finally {mcpBusy.set(false);}
+      const next=await call<Service>(kind,{
+        action:op, request, enabled:!state().autoStart,
+        ...(!inbound?{mode:preferences().mcpMode}:{}),
+        ...(op==="start"&&!state().saved?{grant:draft()}:{}),
+      });
+      if(inbound){acp.set(next);acpWaiting.set(next.pending?.length||0);}
+      else updateMcp(next);
+      if(op==="revoke"&&!next.saved)draft.set(emptyGrant(inbound));
+      if(next.warning)error.set(kind.toUpperCase()+" · "+next.warning);
+      else if(op==="revoke")notice.set(kind.toUpperCase()+" 授权已撤销，旧配置已失效");
+      else if(op==="stop"&&next.saved)notice.set("服务已暂停，授权保留。再次启动可复用原配置。");
+    }finally{if(op)pending.set(false);}
   });
 }
+export const manage=(op:ServiceAction,request="")=>control(false,op,request);
+export const manageAcp=(op:ServiceAction,request="")=>control(true,op,request);
 export function toggleMcp(){
   if(!mcpBusy())manage(service().running?"stop":"start");
-}
-
-export const acp=signal<Service>({running:false,url:"stdio",tools:[]});
-export const acpGrant=signal<Grant>({client:"external",targets:[],root:null,exec:false,write:false,manage:false,minutes:30});
-export const acpBusy=signal(false);
-export const acpWaiting=signal(0);
-export function manageAcp(op:""|"start"|"stop"|"approve"|"deny",request=""){
-  return action("acp",async()=>{
-    acpBusy.set(true);
-    try{
-      const value=await call<Service>("acp",{action:op,grant:acpGrant(),request});
-      acp.set(value);
-      acpWaiting.set(value.pending?.length||0);
-    }finally{acpBusy.set(false);}
-  });
 }
 let readingAcp=false;
 async function pollAcp(){
@@ -738,7 +748,7 @@ async function pollAcp(){
     const next=await call<Service>("acp",{action:visible?"":"pulse"});
     if(old!==acp()||acpBusy())return;
     acpWaiting.set(next.waiting||next.pending?.length||0);
-    if(!next.running)acp.set({running:false,url:"stdio",tools:[]});
+    if(!next.running)acp.set({...old,running:false,pending:[],grant:undefined});
     else if(visible&&(old.revision!==next.revision||JSON.stringify(old.pending)!==JSON.stringify(next.pending)))acp.set(next);
   }catch{/* a status refresh must never replay a call */}
   finally{readingAcp=false;}
@@ -759,7 +769,9 @@ async function pollMcp(){
 }
 export function start() {
   setColorScheme(preferences().theme);
-  if (preferences().autoMcp) manage("start");
+  // Restore only explicitly saved grants, never create a replacement token at startup.
+  manage("restore");
+  manageAcp("restore");
   setInterval(pollMcp,1000);
   setInterval(pollAcp,1000);
   const load = () => refresh().catch((e) => error.set(message(e)));

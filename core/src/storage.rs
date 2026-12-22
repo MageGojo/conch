@@ -1,7 +1,7 @@
 //! One transactional store for CLI, desktop and MCP. A read never migrates old installations.
 #[cfg(test)]
 mod tests;
-mod vault;
+pub(crate) mod vault;
 
 use crate::model::{PersistedWorkspace, SavedConnection};
 use anyhow::{Context, Result, bail, ensure};
@@ -100,7 +100,7 @@ struct Store<'a> {
 fn store() -> Result<Store<'static>> {
     Ok(Store {
         path: workspace_path()?,
-        vault: &System,
+        vault: &System("org.conch.workspace.v1"),
     })
 }
 

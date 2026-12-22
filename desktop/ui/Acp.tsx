@@ -12,7 +12,7 @@ export function Acp(p:{access:JSX.Element;approvals:JSX.Element}){
     action("copy-agent",async()=>{
       const config=await call<object>("acp",{action:"config"});
       if(await Clipboard.writeText(JSON.stringify(config,null,2))==="failed")throw Error("复制失败");
-      notice.set("已复制本次接入配置，包含临时令牌，请仅交给受信任的本机客户端。");
+      notice.set("已复制接入配置，含访问令牌，请仅交给受信任的本机客户端。");
     });
   }
   return <Scroll testID="acp-page" smoothWheel style={fill} contentStyle={{padding:18,gap:14}}>
@@ -31,7 +31,7 @@ export function Acp(p:{access:JSX.Element;approvals:JSX.Element}){
         {acp().running ? <Button id="acp-copy" compact icon="copy" kind={confirm()?"danger":"accent"}
           text={confirm()?"确认复制（含令牌）":"复制接入配置"} click={copyConfig}/> : null}
       </View>
-      <Text style={label()}>配置使用独立的 CONCH_ACP_TOKEN，停止或过期即失效。每次只接入一个客户端。</Text>
+      <Text style={label()}>配置使用独立的 CONCH_ACP_TOKEN。长期授权可跨重启复用，撤销后失效。每次只接入一个客户端。</Text>
     </View>
     <View style={{...card(),padding:16,gap:9}}>
       <Text style={heading()}>外部调用示例</Text>

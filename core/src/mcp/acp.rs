@@ -293,7 +293,7 @@ pub async fn serve(
     let result = tokio::select! {
         _=stop.cancelled()=>Ok(()),
         _=bridge.access.revoked.cancelled()=>Ok(()),
-        _=tokio::time::sleep_until(bridge.access.until.into())=>Ok(()),
+        _=bridge.access.expired()=>Ok(()),
         v=accept=>v,
     };
     bridge.revoke();

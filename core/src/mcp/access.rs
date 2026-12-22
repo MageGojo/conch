@@ -1,4 +1,4 @@
-//! One immutable, expiring client grant per listener or stdio process.
+//! One immutable client grant per listener or stdio process. Only an explicit desktop grant may be persistent.
 //! No command strings, paths, hostnames or credentials are written to the audit log.
 use super::McpBridge;
 use crate::{
@@ -55,7 +55,8 @@ struct Pending {
 pub(super) struct Access {
     pub grant: Grant,
     pins: BTreeMap<String, [u8; 32]>,
-    pub until: Instant,
+    until: Option<Instant>,
+    pub(super) registration: Option<super::remember::Registration>,
     pub revoked: tokio_util::sync::CancellationToken,
     token: Zeroizing<String>,
     graphical: bool,
@@ -105,15 +106,32 @@ pub fn new_token() -> String {
 }
 
 impl Access {
-    pub fn build(mut grant: Grant, token: String, graphical: bool) -> Result<Self> {
-        ensure!(
-            token.len() >= 32 && token.len() <= 256 && token.bytes().all(|c| c.is_ascii_graphic()),
-            "MCP token must contain 32–256 non-space ASCII bytes"
-        );
+    pub fn build(grant: Grant, token: String, graphical: bool) -> Result<Self> {
         ensure!(
             (1..=1440).contains(&grant.minutes),
             "grant duration must be 1–1440 minutes"
         );
+        let until = Instant::now() + Duration::from_secs(grant.minutes * 60);
+        Self::checked(grant, Zeroizing::new(token), graphical, Some(until))
+    }
+    pub(super) fn persistent(grant: Grant, token: Zeroizing<String>) -> Result<Self> {
+        ensure!(
+            grant.minutes == 0 && !grant.adhoc,
+            "invalid persistent grant"
+        );
+        Self::checked(grant, token, true, None)
+    }
+    fn checked(
+        mut grant: Grant,
+        token: Zeroizing<String>,
+        graphical: bool,
+        until: Option<Instant>,
+    ) -> Result<Self> {
+        ensure!(
+            token.len() >= 32 && token.len() <= 256 && token.bytes().all(|c| c.is_ascii_graphic()),
+            "MCP token must contain 32–256 non-space ASCII bytes"
+        );
+
         ensure!(
             !grant.client.is_empty()
                 && grant.client.len() <= 64
@@ -143,19 +161,40 @@ impl Access {
         }
         grant.targets = pins.keys().cloned().collect();
         Ok(Self {
-            until: Instant::now() + Duration::from_secs(grant.minutes * 60),
+            until,
             grant,
             pins,
-            token: Zeroizing::new(token),
+            token,
             revoked: Default::default(),
+            registration: None,
             graphical,
             pending: Default::default(),
             adhoc: Default::default(),
             prompt: Default::default(),
         })
     }
+    pub(super) fn binding(&self) -> Result<[u8; 32]> {
+        Ok(Sha256::digest(serde_json::to_vec(&self.pins)?).into())
+    }
+    pub async fn expired(&self) {
+        match self.until {
+            Some(end) => tokio::time::sleep_until(end.into()).await,
+            None => std::future::pending().await,
+        }
+    }
     pub fn valid(&self) -> bool {
-        !self.revoked.is_cancelled() && Instant::now() < self.until
+        if self.revoked.is_cancelled() || self.until.is_some_and(|end| Instant::now() >= end) {
+            return false;
+        }
+        if self
+            .registration
+            .as_ref()
+            .is_some_and(|entry| !entry.current())
+        {
+            self.revoked.cancel();
+            return false;
+        }
+        true
     }
     pub fn authentic(&self, value: &str) -> bool {
         use subtle::ConstantTimeEq;
@@ -396,7 +435,7 @@ mod expiry_tests {
         let mut a = Access::build(Grant::default(), token, false).unwrap();
         assert!(a.authentic(&header));
         assert!(!a.tool("ssh_exec"));
-        a.until = Instant::now();
+        a.until = Some(Instant::now());
         assert!(!a.authentic(&header));
         assert!(a.check("test").is_err());
     }

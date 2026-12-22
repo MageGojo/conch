@@ -210,24 +210,30 @@ impl Preview {
             c.resolve(json!(path));
         });
         let inbound = Mutex::new(false);
+        let acp_saved = Mutex::new(false);
         let agent_tx = edit_tx.clone();
         channel.handle("acp", move |c| {
             let req = c.data();
             let mut enabled = inbound.lock().unwrap();
             let op = req["action"].as_str().unwrap_or("");
-            if ["start", "stop", "approve", "deny"].contains(&op) {
+            let mut saved = acp_saved.lock().unwrap();
+            if ["start", "stop", "approve", "deny", "revoke"].contains(&op) {
                 agent_tx.send(req.clone()).unwrap();
             }
             if op == "start" {
                 *enabled = true;
+                *saved = *saved || req["grant"]["minutes"] == 0;
             }
-            if op == "stop" {
+            if op == "revoke" {
+                *saved = false;
+            }
+            if op == "stop" || op == "revoke" {
                 *enabled = false;
             }
             let answer = if op == "activity" {
                 json!({"rows":[]})
             } else {
-                json!({"running":*enabled,"tools":[],"pending":[],"revision":1})
+                json!({"running":*enabled,"saved":*saved,"tools":[],"pending":[],"revision":1})
             };
             c.resolve(answer);
         });
@@ -241,6 +247,7 @@ impl Preview {
             });
         }
         let live = Mutex::new(false);
+        let mcp_saved = Mutex::new(false);
         let seen = Mutex::new(true);
         channel.handle("mcp",move |c|{
             let mut running=live.lock().unwrap();
@@ -252,9 +259,11 @@ impl Preview {
                 "clear"=>{*available=false;json!({"rows":[]})}
                 "audit"=>json!([{"id":8,"time":1800000000,"tool":"ssh_sessions_list","client":"archive","target":"hash","status":"ok"}]),
                 op=>{
-                    if op=="start"{*running=true;}
-                    if op=="stop"{*running=false;}
-                    json!({"running":*running,"url":"test","revision":if *available{1}else{2},"tools":r_shell_core::mcp::RShellMcpServer::tool_catalog()})
+                    let mut saved=mcp_saved.lock().unwrap();
+                    if op=="start"{*running=true;*saved=*saved||c.data()["grant"]["minutes"]==0;}
+                    if op=="stop"||op=="revoke"{*running=false;}
+                    if op=="revoke"{*saved=false;}
+                    json!({"running":*running,"saved":*saved,"url":"test","revision":if *available{1}else{2},"tools":r_shell_core::mcp::RShellMcpServer::tool_catalog()})
                 }
             };
             c.resolve(result)
@@ -658,6 +667,47 @@ fn protocol_controls_are_visible_with_the_sidebar_and_details_hidden() {
     app.press("acp-status");
     app.wait_node("acp-page");
     assert!(app.executed.try_recv().is_err());
+}
+
+#[test]
+fn desktop_grants_default_to_persistent_and_revoke_requires_confirmation() {
+    let app = Preview::new("light", 840.);
+    app.press("nav-MCP");
+    app.wait_node("mcp-duration-0");
+    app.press("toggle-mcp");
+    app.wait_node("mcp-revoke");
+    app.press("mcp-revoke");
+    app.wait("确认撤销并停用");
+    app.press("mcp-revoke");
+    app.wait_hidden("mcp-revoke");
+    app.press("tab-acp");
+    app.wait_node("acp-duration-0");
+    app.press("acp-start");
+    let start = app.edits.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(start["grant"]["minutes"], 0);
+    app.wait_node("acp-revoke");
+    app.press("acp-stop");
+    assert_eq!(
+        app.edits.recv_timeout(Duration::from_secs(2)).unwrap()["action"],
+        "stop"
+    );
+    app.wait_node("acp-revoke");
+    app.press("acp-revoke");
+    assert!(app.edits.try_recv().is_err());
+    app.press("acp-revoke");
+    assert_eq!(
+        app.edits.recv_timeout(Duration::from_secs(2)).unwrap()["action"],
+        "revoke"
+    );
+    app.wait_hidden("acp-revoke");
+    app.press("acp-duration-15");
+    app.press("acp-start");
+    assert_eq!(
+        app.edits.recv_timeout(Duration::from_secs(2)).unwrap()["grant"]["minutes"],
+        15
+    );
+    app.wait_node("acp-stop");
+    assert!(app.nodes("acp-revoke").is_empty());
 }
 
 #[test]

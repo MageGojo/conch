@@ -21,6 +21,8 @@ workspace.json.*
 workspace.sqlite3*
 mcp-audit.sqlite3*
 desktop-settings.json
+desktop-mcp-grant.json
+desktop-acp-grant.json
 terminal-history.json
 topology-v1.json
 

@@ -1,5 +1,19 @@
 // Keep the original diagnostic available on demand, but lead with the next useful step.
-export function connectionHelp(raw: string, device = "SSH") {
+export function connectionHelp(raw: string, device = "SSH", host = "", port?:number) {
+  if (/凭据不可用|invalid credential entry|credential does not belong|cannot open OS credential store/i.test(raw)) {
+    return "无法读取已保存的凭据。请解锁系统凭据库并允许 Conch 访问，再重试。编辑框留空不会清除密码。";
+  }
+  if (/SSH host key changed|host key not recognized for existing host|identification has changed/i.test(raw)) {
+    return "SSH 主机密钥已变更，已在密码验证前停止。请确认设备地址，通过可信渠道核对「详情」中的指纹，再更新对应的 known_hosts 记录。";
+  }
+  if (/cannot read known_hosts|could not persist and verify SSH host key/i.test(raw)) {
+    return "无法读取或保存 SSH 主机密钥。请检查本机 known_hosts 文件及其权限。";
+  }
+  if (/no password stored/i.test(raw))return "这条连接没有已保存的密码，请在编辑连接中填写并保存。";
+  if (device==="iOS" && ["localhost","127.0.0.1","::1"].includes(host) &&
+      /connection refused|os error (?:61|111|10061)\b/i.test(raw)) {
+    return "本机转发端口"+(port?" "+port:"")+" 未监听，尚未验证密码。请先启动 USB 转发：iproxy "+(port||"<本机端口>")+":<手机 SSH 端口>。";
+  }
   if (/ssh key file not found|failed to read ssh key file/i.test(raw)) {
     return "无法读取私钥文件。请在编辑连接中检查本机私钥路径和读取权限。";
   }

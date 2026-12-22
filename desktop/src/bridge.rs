@@ -3,7 +3,6 @@ use nsh_engine::HostChannel;
 use r_shell_core::{
     adb, connections,
     local::LocalCollector,
-    mcp,
     monitor::{self, StatsSnapshot, SystemStats},
     native_backend::{
         NativeConnectionManager,
@@ -18,14 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{runtime::Handle, sync::Mutex};
-use tokio_util::sync::CancellationToken;
+mod protocol;
 
-struct Server {
-    stop: CancellationToken,
-    since: Instant,
-    mode: mcp::McpMode,
-    bridge: Arc<mcp::McpBridge>,
-}
 #[derive(Default)]
 struct Desktop {
     ftp: crate::ftp::Pool,
@@ -39,10 +32,8 @@ struct Desktop {
     sessions: Sessions,
     samples: Mutex<HashMap<String, (Instant, StatsSnapshot)>>,
     local: Mutex<LocalCollector>,
-    server: Mutex<Option<Server>>,
-    activity: mcp::Activity,
-    acp: Mutex<Option<Server>>,
-    acp_activity: mcp::Activity,
+    mcp: protocol::Controller,
+    acp: protocol::Controller,
     edits: Mutex<()>,
 }
 
@@ -336,122 +327,7 @@ impl Desktop {
                 .map_err(|_| anyhow::anyhow!("配对失败，请核对配对地址和配对码"))?;
                 return Ok(Value::Null);
             }
-            "mcp" | "acp" => {
-                let inbound = op == "acp";
-                let (slot, activity, port) = if inbound {
-                    (&self.acp, &self.acp_activity, mcp::acp::PORT)
-                } else {
-                    (&self.server, &self.activity, mcp::MCP_PORT)
-                };
-                match field("action") {
-                    "activity" => return Ok(activity.summaries()),
-                    "record" => {
-                        return activity
-                            .detail(data["event"].as_u64().context("缺少操作编号")?)
-                            .context("记录已清除或过期");
-                    }
-                    "audit" => return tokio::task::spawn_blocking(mcp::audit_history).await?,
-                    "clear" => {
-                        activity.clear();
-                        return Ok(activity.summaries());
-                    }
-                    _ => {}
-                }
-                let requested: mcp::McpMode = match data.get("mode") {
-                    None => mcp::McpMode::Compatible,
-                    Some(value) => serde_json::from_value(value.clone())?,
-                };
-                let mut server = slot.lock().await;
-                if server
-                    .as_ref()
-                    .is_some_and(|s| s.stop.is_cancelled() || !s.bridge.active())
-                {
-                    server.take();
-                }
-                match field("action") {
-                    "start" if server.is_none() => {
-                        let mut grant: mcp::Grant = if let Some(v) = data.get("grant") {
-                            serde_json::from_value(v.clone())?
-                        } else {
-                            mcp::Grant::default()
-                        };
-                        if inbound {
-                            grant.manage = false;
-                            grant.adhoc = false;
-                            grant.client = format!(
-                                "acp.{}",
-                                grant.client.chars().take(60).collect::<String>()
-                            );
-                        }
-                        let bridge =
-                            mcp::McpBridge::for_desktop(requested, grant, activity.clone())?;
-                        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-                        let stop = CancellationToken::new();
-                        *server = Some(Server {
-                            stop: stop.clone(),
-                            since: Instant::now(),
-                            mode: requested,
-                            bridge: bridge.clone(),
-                        });
-                        tokio::spawn(async move {
-                            let result = if inbound {
-                                mcp::acp::serve(bridge, listener, stop.clone()).await
-                            } else {
-                                mcp::serve_mcp(bridge, listener, stop.clone()).await
-                            };
-                            if let Err(e) = result {
-                                eprintln!("Service: {e}");
-                            }
-                            stop.cancel();
-                        });
-                    }
-                    "config" if inbound => {
-                        let token = server
-                            .as_ref()
-                            .and_then(|s| s.bridge.desktop_token())
-                            .context("请先启动 ACP")?;
-                        return Ok(
-                            json!({"command":std::env::current_exe()?,"args":["--acp-stdio"],"env":{"CONCH_ACP_TOKEN":token}}),
-                        );
-                    }
-                    "copyToken" => {
-                        return Ok(json!(
-                            server
-                                .as_ref()
-                                .and_then(|s| s.bridge.desktop_token())
-                                .context("服务未运行")?
-                        ));
-                    }
-                    "approve" | "deny" => server
-                        .as_ref()
-                        .context("授权已失效")?
-                        .bridge
-                        .decide(field("request"), field("action") == "approve")?,
-                    "stop" => {
-                        if let Some(s) = server.take() {
-                            s.bridge.revoke();
-                            s.stop.cancel();
-                        }
-                    }
-                    _ => {}
-                }
-                let active = server.as_ref();
-                if field("action") == "pulse" {
-                    return Ok(
-                        json!({"running":active.is_some(),"revision":activity.revision(),"waiting":active.map_or(0,|s|s.bridge.approval_queue().len())}),
-                    );
-                }
-                return Ok(json!({
-                    "running":active.is_some(),
-                    "revision":activity.revision(),
-                    "uptime":active.map(|s|s.since.elapsed().as_secs()),
-                    "mode":active.map_or(requested,|s|s.mode),
-                    "protocol":if inbound{"ACP v1"}else{mcp::latest_protocol()},"url":if inbound{"stdio"}else{mcp::MCP_ENDPOINT},
-                    "grant":active.map(|s|s.bridge.grant()),
-                    "pending":active.map(|s|s.bridge.approval_queue()).unwrap_or_default(),
-                    "tools":active.map_or_else(mcp::RShellMcpServer::tool_catalog,|s|s.bridge.catalog()),
-                }));
-            }
+            "mcp" | "acp" => return self.protocol(op == "acp", data).await,
             "command" if id.is_empty() => {
                 return self.terminal.local(field("command"), field("cwd")).await;
             }

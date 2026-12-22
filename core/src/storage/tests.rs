@@ -185,3 +185,39 @@ fn empty_groups_rename_move_and_delete_are_transactional() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn ios_password_survives_migration_and_an_edit_without_secret_fields() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let v = Fake::default();
+    let store = Store {
+        path: dir.path().join("workspace.json"),
+        vault: &v,
+    };
+    let legacy = LEGACY.replace("publickey", "password");
+    fs::write(&store.path, legacy)?;
+    store.edit(|_, _| Ok(()))?;
+    let before = store.inspect(|w| Ok(w.connections[0].vault_ref.clone()))?;
+    store.edit(|w, _| {
+        crate::connections::apply_patch(
+            &mut w.connections[0],
+            crate::connections::ConnectionPatch {
+                name: Some("renamed".into()),
+                ..Default::default()
+            },
+        )
+    })?;
+    let reopened = Store {
+        path: store.path.clone(),
+        vault: &v,
+    };
+    reopened.inspect(|w|{
+        let c=&mut w.connections[0];
+        assert_eq!(c.vault_ref,before);
+        assert!(c.stored_password&&c.password.is_none());
+        Staging::new(&v).hydrate(c)?;
+        let cfg=crate::connections::build_ssh_config(c,false)?;
+        assert!(matches!(cfg.auth_method,crate::ssh::AuthMethod::Password{password} if password=="sentinel-pass"));
+        Ok(())
+    })
+}

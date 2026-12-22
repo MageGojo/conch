@@ -118,6 +118,11 @@ function Access(p:{inbound?:boolean}){
   const grant=p.inbound?acpGrant:mcpGrant;
   const service=p.inbound?acp:mcpService;
   const now=()=>service().grant||grant();
+  const tag=p.inbound?"acp":"mcp";
+  const duration=()=>now().minutes ? now().minutes+" 分钟" : "长期有效";
+  const summary=()=>service().saved&&!service().running
+    ?"长期授权已保存 · 恢复服务时复用原配置"
+    :duration()+" · "+(now().targets.map(id=>name(id)).join("、")||"尚未允许任何连接");
   const toggle=(id:string)=>{
     if(!id)return;
     const before=grant().targets;
@@ -127,13 +132,20 @@ function Access(p:{inbound?:boolean}){
     const token=await call<string>(p.inbound?"acp":"mcp",{action:"copyToken"});
     const status=await Clipboard.writeText(token);
     if(status==="failed")throw Error("复制失败");
-    notice.set("访问令牌已复制，请仅交给本次授权的客户端");
+    notice.set("已复制访问令牌，请仅交给受信任的客户端");
   });
   return <View style={{gap:9}}>
-    <Text style={label()}>{"本次授权 · "+now().minutes+" 分钟 · "+(now().targets.map(id=>name(id)).join("、")||"尚未允许任何连接")}</Text>
-    {service().running?<View style={{gap:8}}>
+    <View style={{...row,gap:8,flexWrap:"wrap"}}>
+      <Text style={{...label(),...fill}}>{summary()}</Text>
+      {service().saved?<Button compact text={service().autoStart?"随应用启动：开":"随应用启动：关"}
+        id={"auto-"+tag} kind={service().autoStart?"accent":"plain"}
+        click={()=>p.inbound?manageAcp("auto"):manage("auto")}/>:null}
+    </View>
+    {service().warning?<Text style={{...label(),color:c().danger}}>{service().warning}</Text>:null}
+    {service().saved&&!service().running?<Text style={label()}>恢复不会更换令牌。更改授权范围或更换客户端，请先撤销。</Text>
+    :service().running?<View style={{gap:8}}>
       <View style={{...row,gap:8,flexWrap:"wrap"}}>
-        <Text style={label()}>{now().client+" · 停止服务立即撤销授权"}</Text>
+        <Text style={label()}>{now().client+(service().saved?" · 暂停保留令牌，撤销后原配置失效":" · 停止或到期后失效")}</Text>
         <Button id={p.inbound?"copy-acp-token":"copy-token"} compact text="复制访问令牌" icon="key" kind="accent" click={copyToken}/>
       </View>
     </View>:<View style={{gap:8}}>
@@ -143,8 +155,9 @@ function Access(p:{inbound?:boolean}){
           kind="accent" click={chooseConnection}/>
         {machine(selected()) ? <Button id={p.inbound?"acp-grant":"grant-target"} text={grant().targets.includes(selected())?"移除选中连接":"授权选中连接"}
           kind="accent" click={()=>toggle(selected())}/> : null}
-        {[15,30,60].map(n=><Button compact text={n+" 分钟"} kind={grant().minutes===n?"accent":"plain"} click={()=>grant.set({...grant(),minutes:n})}/>)}
+        {[0,15,30,60].map(n=><Button id={tag+"-duration-"+n} compact text={n?n+" 分钟":"长期"} kind={grant().minutes===n?"accent":"plain"} click={()=>grant.set({...grant(),minutes:n})}/>)}
       </View>
+      {grant().minutes===0?<Text style={label()}>首次启动将授权保存在系统凭据库，重启后自动恢复。敏感操作仍需逐次审批。</Text>:null}
       <Field hint="可选：远程可读目录（绝对路径，留空仅巡检）" value={grant().root||""} change={v=>grant.set({...grant(),root:v||null,write:!!v&&grant().write})}/>
       <View style={{...row,gap:8,flexWrap:"wrap"}}>
         <Text style={label()}>逐次审批</Text>
@@ -162,10 +175,10 @@ function ProtocolMode() {
   return (
     <View style={{ ...row, flexWrap: "wrap", gap: 8 }}>
       <Text style={{ ...label(), width: 67, fontWeight: "600" }}>协议模式</Text>
-      {service().running
+      {service().running || service().saved
         ? (
           <Text style={label()}>
-            {mode() === "stateless" ? "仅新版 · 无状态" : "自动兼容"} · 停止后可切换
+            {service().saved&&!service().running?"沿用已保存的模式":mode() === "stateless" ? "仅新版 · 无状态" : "自动兼容"} · {service().saved?"撤销后可切换":"停止后可切换"}
           </Text>
         )
         : (
@@ -201,9 +214,6 @@ function ServiceCard() {
         <Text style={label()}>Streamable HTTP · 仅本机</Text>
         {running() ? <Uptime /> : null}
         <View style={fill}/>
-        <Button compact text={preferences().autoMcp?"随应用启动：开":"随应用启动：关"}
-          id="auto-mcp" kind={preferences().autoMcp?"accent":"plain"}
-          click={()=>change({autoMcp:!preferences().autoMcp})}/>
       </View>
       <Divider />
       <ProtocolMode />
@@ -282,6 +292,20 @@ function McpBody() {
 
 // Status and control belong to the fixed header, never to a conditional
 // service card or its scroll viewport.
+function Revoke(p:{inbound:boolean}){
+  const confirm=signal(false);
+  const tag=p.inbound?"acp":"mcp";
+  function revoke(){
+    if(!confirm()){confirm.set(true);return;}
+    confirm.set(false);
+    if(p.inbound)manageAcp("revoke");else manage("revoke");
+  }
+  return <View style={{...row,gap:5}}>
+    {confirm()?<Button compact text="取消" click={()=>confirm.set(false)}/>:null}
+    <Button compact kind="danger" id={tag+"-revoke"} text={confirm()?"确认撤销并停用":"撤销授权"} click={revoke}/>
+  </View>;
+}
+
 export function Mcp() {
   const mcp=()=>agentTab()==="MCP";
   return <View style={fill}>
@@ -292,9 +316,11 @@ export function Mcp() {
       <View style={fill}/>
       <Dot online={mcp()?service().running:acp().running}/>
       <Text style={label()}>{mcp()?(service().running?"运行中":"已停止"):(acp().running?"等待调用":"已停止")}</Text>
-      {mcp()?<Button id="toggle-mcp" text={mcpBusy()?"处理中…":service().running?"停止 MCP":"启动 MCP"}
+      {mcp()&&service().saved?<Revoke inbound={false}/>:null}
+      {!mcp()&&acp().saved?<Revoke inbound={true}/>:null}
+      {mcp()?<Button id="toggle-mcp" text={mcpBusy()?"处理中…":service().running?(service().saved?"暂停 MCP":"停止 MCP"):service().saved?"恢复 MCP":"启动 MCP"}
         icon={service().running?"stop":"play"} kind={service().running?"danger":"primary"} click={toggleMcp}/>
-        : <Button id={acp().running?"acp-stop":"acp-start"} text={acpBusy()?"处理中…":acp().running?"停止 ACP":"启动 ACP"}
+        : <Button id={acp().running?"acp-stop":"acp-start"} text={acpBusy()?"处理中…":acp().running?(acp().saved?"暂停 ACP":"停止 ACP"):acp().saved?"恢复 ACP":"启动 ACP"}
           kind={acp().running?"danger":"primary"} icon={acp().running?"stop":"play"}
           click={()=>manageAcp(acp().running?"stop":"start")}/>}
     </View>

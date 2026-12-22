@@ -8,7 +8,7 @@ import {
   confirm,
   type Draft,
   editor,
-  notice, namedGroups, groupTitle, fileOnly,
+  notice, machine, namedGroups, groupTitle, fileOnly,
   refresh,
   resetFilters, ungrouped,
   removeConnection,
@@ -30,6 +30,7 @@ function DraftField(p: { field: keyof Draft; title: string; hint?: string; secre
 }
 
 export function EditConnection() {
+  const savedPassword=()=>!!(editor()?.id&&machine(editor()!.id)?.has_password);
   const isFtp=()=>["FTP","FTPS"].includes(editor()?.protocol||"");
   const sshMode=(mode:string)=>["SSH","SFTP","Git"].includes(mode);
   const modes=()=>editor()?.id
@@ -113,7 +114,7 @@ export function EditConnection() {
               {editor()?.protocol==="FTP"?"FTP 不加密账号、密码和文件，建议改用 FTPS 或 SFTP。":"显式 FTPS · AUTH TLS · 校验服务器证书"}
             </Text>
             <DraftField field="username" title="用户名"/>
-            <DraftField field="password" title="口令" hint={editor()?.id?"留空保留原口令":"请输入 FTP 口令"} secret/>
+            <DraftField field="password" title="口令" hint={savedPassword()?"已保存口令，留空不修改":"请输入 FTP 口令"} secret/>
           </View>
         ) : editor()?.protocol !== "ADB"
           ? (
@@ -140,7 +141,7 @@ export function EditConnection() {
                   <DraftField
                     field="password"
                     title="密码"
-                    hint={editor()?.id ? "留空保留原密码" : "输入 SSH 密码"}
+                    hint={savedPassword() ? "已保存密码，留空不修改" : "尚未保存密码，请输入 SSH 密码"}
                     secret
                   />
                 )

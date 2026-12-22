@@ -5,7 +5,7 @@ use anyhow::{Context, bail, ensure};
 use russh::keys::{self, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 
 impl client::Handler for Client {
-    type Error = russh::Error;
+    type Error = anyhow::Error;
     async fn check_server_key(
         &mut self,
         presented: &PublicKeyOrCertificate,
@@ -16,30 +16,37 @@ impl client::Handler for Client {
         let PublicKeyOrCertificate::PublicKey { key, .. } = presented else {
             return Ok(false);
         };
+        let fingerprint = || key.fingerprint(keys::HashAlg::Sha256);
         match keys::check_known_hosts(&self.host, self.port, key) {
             Ok(true) => Ok(true),
             Ok(false) => {
                 // Do not silently trust a new algorithm on a known host.
-                if !matches!(keys::known_hosts::known_host_keys(&self.host,self.port),Ok(ref list) if list.is_empty())
-                {
-                    return Ok(false);
-                }
+                ensure!(
+                    keys::known_hosts::known_host_keys(&self.host, self.port)
+                        .context("cannot read known_hosts")?
+                        .is_empty(),
+                    "SSH host key not recognized for existing host; presented {} {}",
+                    key.algorithm(),
+                    fingerprint()
+                );
                 if keys::known_hosts::learn_known_hosts(&self.host, self.port, key).is_err()
                     || !matches!(
                         keys::check_known_hosts(&self.host, self.port, key),
                         Ok(true)
                     )
                 {
-                    eprintln!("[ssh] could not persist and verify host key; connection refused");
-                    return Ok(false);
+                    bail!("could not persist and verify SSH host key in known_hosts");
                 }
                 Ok(true)
             }
             Err(keys::Error::KeyChanged { line }) => {
-                eprintln!("[ssh] host key changed (known_hosts line {line}); connection refused");
-                Ok(false)
+                bail!(
+                    "SSH host key changed (known_hosts line {line}); presented {} {}",
+                    key.algorithm(),
+                    fingerprint()
+                )
             }
-            Err(_) => Ok(false),
+            Err(err) => Err(err).context("cannot read known_hosts"),
         }
     }
 }
@@ -468,4 +475,55 @@ impl SshClient {
         ensure!(status == Some(0), "远端 Git 服务未正常完成");
         Ok(())
     }
+}
+
+// No network or host credential store: the child sees only a disposable known_hosts.
+#[cfg(all(test, unix))]
+#[test]
+fn changed_host_key_is_identified_without_replacing_it() {
+    const ENV: &str = "CONCH_TEST_HOST_KEY_HOME";
+    if let Some(dir) = std::env::var_os(ENV) {
+        let dir = std::path::PathBuf::from(dir);
+        assert_eq!(std::env::home_dir().as_ref(), Some(&dir));
+        let name = "test.invalid";
+        std::fs::create_dir(dir.join(".ssh")).unwrap();
+        let file = dir.join(".ssh/known_hosts");
+        let first = PrivateKey::random(&mut rand10::rng(), keys::Algorithm::Ed25519).unwrap();
+        let second = PrivateKey::random(&mut rand10::rng(), keys::Algorithm::Ed25519).unwrap();
+        let original = format!("{} {}\n", name, first.public_key().to_openssh().unwrap());
+        std::fs::write(&file, &original).unwrap();
+        let mut handler = Client {
+            host: name.into(),
+            port: 22,
+            insecure: false,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        use client::Handler;
+        assert!(
+            rt.block_on(handler.check_server_key(&first.public_key().clone().into()))
+                .unwrap()
+        );
+        let err = rt
+            .block_on(handler.check_server_key(&second.public_key().clone().into()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("host key changed") && err.contains("SHA256:"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .env(ENV, dir.path())
+            .env("HOME", dir.path())
+            .args([
+                "--exact",
+                "ssh::transport::changed_host_key_is_identified_without_replacing_it"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
 }

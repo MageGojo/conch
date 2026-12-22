@@ -2,6 +2,7 @@ mod access;
 pub mod acp;
 mod activity;
 mod gate;
+mod remember;
 pub use access::{Grant, new_token};
 pub use activity::{Activity, audit_history, preview_text};
 use axum::{
@@ -17,6 +18,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+pub use remember::{DesktopGrants, Protocol};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -83,7 +85,7 @@ impl McpBridge {
         loop {
             tokio::select! {
                 _=self.access.revoked.cancelled()=>break,
-                _=tokio::time::sleep_until(self.access.until.into())=>break,
+                _=self.access.expired()=>break,
                 _=tokio::time::sleep(std::time::Duration::from_secs(5))=>self.sweep().await,
             }
         }
@@ -131,9 +133,11 @@ impl McpBridge {
                 .auth_method
                 .as_ref()
                 .map(|v| Self::auth_method_label(v).to_owned()),
-            password: p.password,
-            private_key_path: p.private_key_path,
-            passphrase: p.passphrase,
+            // An empty credential from a client form means "leave unchanged",
+            // just like the desktop editor. Explicit clearing belongs to the CLI.
+            password: p.password.filter(|value| !value.is_empty()),
+            private_key_path: p.private_key_path.filter(|value| !value.is_empty()),
+            passphrase: p.passphrase.filter(|value| !value.is_empty()),
             folder: p.folder,
             tags: p.tags,
             description: p.description,

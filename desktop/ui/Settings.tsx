@@ -3,7 +3,7 @@ import { signal, Scroll, Text, View } from "nsh";
 import { Button, Divider, Field } from "./Controls";
 import { Icon } from "./Icon";
 import { card, colors as c, fill, heading, label, row } from "./theme";
-import { change, preferences, call, action, notice, refresh, service, showAgent, toggleMcp } from "./workspace";
+import { change, preferences, call, action, notice, refresh, service, showAgent, toggleMcp, acp, manage, manageAcp } from "./workspace";
 
 function Choice(
   p: { title: string; values: number[]; value: number; unit: string; update: (n: number) => void },
@@ -85,20 +85,20 @@ export function Settings() {
         <View style={{...row,gap:10,flexWrap:"wrap"}}>
           <Icon name="network" color={c().accent} size={18} />
           <Text style={{...label(),flex:1}}>MCP 服务 · {service().running?"已开启":"已关闭"}</Text>
-          <Button id="settings-toggle-mcp" compact text={service().running?"停止 MCP":"启动 MCP"} kind={service().running?"danger":"primary"} click={toggleMcp}/>
+          <Button id="settings-toggle-mcp" compact text={service().running?(service().saved?"暂停 MCP":"停止 MCP"):service().saved?"恢复 MCP":"启动 MCP"} kind={service().running?"danger":"primary"} click={toggleMcp}/>
           <Button compact text="MCP 操作记录" click={()=>showAgent("MCP")}/>
           <Button compact text="ACP 服务" click={()=>showAgent("ACP")}/>
         </View>
         <Divider/>
-        <View style={{...row,gap:12}}>
-        <Icon name="network" color={c().accent} size={18} />
-        <Text style={{ color: c().fg, fontSize: 14, flex: 1 }}>启动应用时开启 MCP</Text>
-        <Button
-          text={preferences().autoMcp ? "已开启" : "已关闭"}
-          kind={preferences().autoMcp ? "accent" : "plain"}
-          click={() => change({ autoMcp: !preferences().autoMcp })}
-        />
-        </View>
+        {(["MCP","ACP"] as const).map(kind=>{
+          const state=kind==="ACP"?acp:service;
+          return <View style={{...row,gap:10}}>
+            <Text style={{...label(),...fill}}>{kind+" · "+(state().saved?"启动时恢复长期授权":"首次授权后可自动恢复")}</Text>
+            {state().saved?<Button compact text={state().autoStart?"已开启":"已关闭"} kind={state().autoStart?"accent":"plain"}
+              click={()=>kind==="ACP"?manageAcp("auto"):manage("auto")}/>:null}
+            <Button compact text="管理授权" click={()=>showAgent(kind)}/>
+          </View>;
+        })}
       </View>
       <ImportProfiles />
       <Office />

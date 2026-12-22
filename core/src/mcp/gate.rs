@@ -214,7 +214,7 @@ impl McpBridge {
         let call = self.record(tool, &id, &args);
         let result = tokio::select! {
             _=self.access.revoked.cancelled()=>Err(anyhow::anyhow!("grant revoked")),
-            _=tokio::time::sleep_until(self.access.until.into())=>Err(anyhow::anyhow!("grant expired")),
+            _=self.access.expired()=>Err(anyhow::anyhow!("grant expired")),
             r=self.guarded(tool,args)=>r
         };
         let status = if result.as_ref().is_ok_and(|v| v["success"] != false) {

@@ -3,36 +3,35 @@ use super::SavedConnection;
 use anyhow::{Result, bail, ensure};
 use zeroize::Zeroizing;
 
-pub(super) trait Vault: Sync {
+pub(crate) trait Vault: Send + Sync {
     fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>>;
     fn put(&self, id: &str, bytes: &[u8]) -> Result<()>;
     fn erase(&self, id: &str) -> Result<()>;
 }
 
-pub(super) struct System;
+pub(crate) struct System(pub(crate) &'static str);
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-fn entry(id: &str) -> Result<keyring::Entry> {
+fn entry(service: &str, id: &str) -> Result<keyring::Entry> {
     ensure!(uuid::Uuid::parse_str(id).is_ok(), "invalid vault reference");
-    keyring::Entry::new("org.conch.workspace.v1", id)
-        .map_err(|_| anyhow::anyhow!("cannot open OS credential store"))
+    keyring::Entry::new(service, id).map_err(|_| anyhow::anyhow!("cannot open OS credential store"))
 }
 
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 impl Vault for System {
     fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> {
-        entry(id)?
+        entry(self.0, id)?
             .get_secret()
             .map(Zeroizing::new)
             .map_err(|_| anyhow::anyhow!("凭据不可用，请解锁系统凭据库或重新设置此连接的凭据"))
     }
     fn put(&self, id: &str, bytes: &[u8]) -> Result<()> {
-        entry(id)?.set_secret(bytes).map_err(|_| {
+        entry(self.0, id)?.set_secret(bytes).map_err(|_| {
             anyhow::anyhow!("无法写入系统凭据库，未保存明文。请解锁凭据库或仅本次使用。")
         })
     }
     fn erase(&self, id: &str) -> Result<()> {
-        match entry(id)?.delete_credential() {
+        match entry(self.0, id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => bail!("could not retire previous credential"),
         }
@@ -53,7 +52,7 @@ impl Vault for System {
 }
 
 /// Write new immutable slots first, publish references atomically, retire old slots last.
-pub(super) struct Staging<'a> {
+pub(crate) struct Staging<'a> {
     vault: &'a dyn Vault,
     fresh: Vec<String>,
     retire: Vec<String>,
