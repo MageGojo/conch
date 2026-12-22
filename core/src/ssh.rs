@@ -1,8 +1,10 @@
 use anyhow::Result;
 use russh::keys::{PrivateKey, decode_secret_key};
 use russh::*;
+pub mod host_key;
 pub mod transfer;
 mod transport;
+pub mod usb;
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -26,6 +28,9 @@ pub struct SshConfig {
     /// `~/.ssh/known_hosts` with trust-on-first-use.
     #[serde(default)]
     pub insecure: bool,
+    /// Derived from an explicitly saved local USB profile, not wire input.
+    #[serde(skip)]
+    pub usb: Option<usb::Mapping>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,6 +76,7 @@ pub struct SftpEntry {
 
 #[derive(Default)]
 pub struct SshClient {
+    usb_owners: Vec<usb::Owner>,
     gateways: Vec<client::Handle<Client>>,
     session: Option<Arc<client::Handle<Client>>>,
 }
@@ -82,6 +88,8 @@ pub struct Client {
     port: u16,
     /// When true, accept any host key without verification (dangerous).
     insecure: bool,
+    approved: Option<host_key::Change>,
+    _usb: Option<Arc<usb::Lease>>,
 }
 
 impl SshClient {
@@ -90,6 +98,7 @@ impl SshClient {
     }
 
     pub async fn disconnect(&mut self) -> Result<()> {
+        self.usb_owners.clear();
         self.gateways.clear();
         if let Some(session) = self.session.take() {
             // Try to unwrap Arc, if we're the only owner

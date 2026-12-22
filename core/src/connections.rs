@@ -310,6 +310,7 @@ fn build_route(
         username: connection.username.clone(),
         auth_method,
         jump,
+        usb: crate::ssh::usb::saved(connection)?,
         insecure,
     })
 }

@@ -16,19 +16,20 @@ impl client::Handler for Client {
         let PublicKeyOrCertificate::PublicKey { key, .. } = presented else {
             return Ok(false);
         };
-        let fingerprint = || key.fingerprint(keys::HashAlg::Sha256);
+        if let Some(approved) = self.approved.take() {
+            approved.commit(&self.host, self.port, key)?;
+            return Ok(true);
+        }
         match keys::check_known_hosts(&self.host, self.port, key) {
             Ok(true) => Ok(true),
             Ok(false) => {
                 // Do not silently trust a new algorithm on a known host.
-                ensure!(
-                    keys::known_hosts::known_host_keys(&self.host, self.port)
-                        .context("cannot read known_hosts")?
-                        .is_empty(),
-                    "SSH host key not recognized for existing host; presented {} {}",
-                    key.algorithm(),
-                    fingerprint()
-                );
+                if !keys::known_hosts::known_host_keys(&self.host, self.port)
+                    .context("cannot read known_hosts")?
+                    .is_empty()
+                {
+                    return Err(host_key::Change::detect(&self.host, self.port, key)?.into());
+                }
                 if keys::known_hosts::learn_known_hosts(&self.host, self.port, key).is_err()
                     || !matches!(
                         keys::check_known_hosts(&self.host, self.port, key),
@@ -39,12 +40,8 @@ impl client::Handler for Client {
                 }
                 Ok(true)
             }
-            Err(keys::Error::KeyChanged { line }) => {
-                bail!(
-                    "SSH host key changed (known_hosts line {line}); presented {} {}",
-                    key.algorithm(),
-                    fingerprint()
-                )
+            Err(keys::Error::KeyChanged { .. }) => {
+                Err(host_key::Change::detect(&self.host, self.port, key)?.into())
             }
             Err(err) => Err(err).context("cannot read known_hosts"),
         }
@@ -108,7 +105,12 @@ async fn agent_auth(h: &mut Handle, user: &str) -> Result<bool> {
     Ok(false)
 }
 
-async fn dial(config: &SshConfig, via: Option<&Handle>) -> Result<Handle> {
+async fn dial(
+    config: &SshConfig,
+    via: Option<&Handle>,
+    approved: Option<host_key::Change>,
+    usb: Option<Arc<usb::Lease>>,
+) -> Result<Handle> {
     ensure!(
         config.port > 0
             && !config.host.is_empty()
@@ -131,6 +133,8 @@ async fn dial(config: &SshConfig, via: Option<&Handle>) -> Result<Handle> {
         host: config.host.clone(),
         port: config.port,
         insecure: config.insecure,
+        approved,
+        _usb: usb.clone(),
     };
     let mut h = tokio::time::timeout(Duration::from_secs(12), async {
         match via {
@@ -145,7 +149,12 @@ async fn dial(config: &SshConfig, via: Option<&Handle>) -> Result<Handle> {
                     .await?;
                 client::connect_stream(settings, hop.into_stream(), handler).await
             }
-            None => client::connect(settings, (&config.host[..], config.port), handler).await,
+            None => match usb {
+                Some(lease) => {
+                    client::connect_stream(settings, lease.stream().await?, handler).await
+                }
+                None => client::connect(settings, (&config.host[..], config.port), handler).await,
+            },
         }
     })
     .await
@@ -181,12 +190,33 @@ impl SshClient {
             route.push(gateway);
         }
         let mut links = Vec::new();
+        let mut owners = Vec::new();
         for step in route.into_iter().rev() {
-            let h = dial(step, links.last()).await?;
+            let usb = if let Some(mapping) = &step.usb {
+                ensure!(
+                    links.is_empty() && !step.insecure,
+                    "USB 转发要求直接连接并校验 SSH 主机密钥"
+                );
+                let (owner, lease) = usb::Lease::open(step.port, mapping).await?;
+                owners.push(owner);
+                Some(lease)
+            } else {
+                None
+            };
+            let h = match dial(step, links.last(), None, usb.clone()).await {
+                Ok(h) => h,
+                Err(err) if err.is::<host_key::Change>() && host_key::interactive() => {
+                    // No credential or shell command was sent to this endpoint.
+                    let decision = host_key::Change::confirm(err).await?;
+                    dial(step, links.last(), Some(decision), usb).await?
+                }
+                Err(err) => return Err(err),
+            };
             links.push(h);
         }
         self.session = links.pop().map(Arc::new);
         self.gateways = links;
+        self.usb_owners = owners;
         Ok(())
     }
 
@@ -496,6 +526,8 @@ fn changed_host_key_is_identified_without_replacing_it() {
             host: name.into(),
             port: 22,
             insecure: false,
+            approved: None,
+            _usb: None,
         };
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()

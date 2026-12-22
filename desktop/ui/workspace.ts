@@ -476,7 +476,7 @@ export function visit(next: Page, id = selected(), git = false) {
   }
   if ((next === "文件" && id && !git) || workbench()) browse(tab(id).directory || tab(id).cwd() || ".");
   if (next === "MCP") {manage(""); if(agentTab()==="ACP")manageAcp("");}
-  if (next === "终端" || next === "监控") sample();
+  if (next === "终端" || next === "监控") sample(true);
 }
 
 export async function connect(id: string, force = false, destination: Page = "终端") {
@@ -566,13 +566,13 @@ export function edit(c?: Machine, group?: string) {
 }
 
 const sampling = new Set<number>();
-export async function sample() {
+export async function sample(foreground=false) {
   if (sampling.has(selection) || editor() || !["监控", "终端"].includes(page())) return;
   const id = selected(), epoch = selection;
   sampling.add(epoch);
   try {
     const start=Date.now();
-    const snapshot = await call<Metrics>("stats", { id });
+    const snapshot = await call<Metrics>("stats", { id, foreground:foreground===true });
     if (epoch !== selection) return;
     stats.set(snapshot);
     if(workbench()){

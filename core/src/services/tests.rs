@@ -12,6 +12,7 @@ fn config() -> SshConfig {
         username: "demo".into(),
         jump: None,
         insecure: false,
+        usb: None,
         auth_method: AuthMethod::Agent,
     }
 }

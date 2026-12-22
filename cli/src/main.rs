@@ -667,6 +667,7 @@ async fn connect(target: &TargetArgs) -> Result<Arc<NativeConnectionManager>> {
                 port: target.port,
                 auth_method,
                 insecure: target.insecure,
+                usb: None,
                 jump: None,
             },
             None,

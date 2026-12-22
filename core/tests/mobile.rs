@@ -250,6 +250,7 @@ async fn forwarded_ssh_recovers_after_peer_loss() -> anyhow::Result<()> {
             },
             jump: None,
             insecure: true,
+            usb: None,
         },
         Default::default(),
     );
@@ -317,5 +318,173 @@ async fn forwarded_ssh_recovers_after_peer_loss() -> anyhow::Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await??;
+    Ok(())
+}
+
+#[test]
+fn usb_password_and_key_rotation() -> anyhow::Result<()> {
+    use std::{env, fs};
+    const VAR: &str = "CONCH_USB_FIXTURE";
+    let Some(path) = env::var_os(VAR) else {
+        let tmp = tempfile::tempdir()?;
+        let bin = tmp.path();
+        let fake = bin.join("iproxy");
+        // A test double only accepts one fixture device and a loopback test peer.
+        fs::write(
+            &fake,
+            r#"#!/usr/bin/env python3
+import asyncio,os,sys
+assert sys.argv[1:6]==['-l','-s','127.0.0.1','-u','fixture-0001']
+local,remote=map(int,sys.argv[6].split(':'))
+async def pipe(src,dst):
+    try:
+        while data:=await src.read(32768):
+            dst.write(data)
+            await dst.drain()
+    finally:dst.close()
+async def relay(r,w):
+    a,b=await asyncio.open_connection('127.0.0.1',remote)
+    await asyncio.gather(pipe(r,b),pipe(a,w),return_exceptions=True)
+async def serve():
+    s=await asyncio.start_server(relay,'127.0.0.1',local)
+    with open(os.path.join(os.environ['HOME'],'starts'),'a') as f:f.write('ready\n')
+    async with s:await s.serve_forever()
+asyncio.run(serve())
+"#,
+        )?;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700))?;
+        let list = bin.join("idevice_id");
+        fs::write(&list, "#!/bin/sh\necho fixture-0001\n")?;
+        fs::set_permissions(&list, fs::Permissions::from_mode(0o700))?;
+        let path = env::join_paths(
+            std::iter::once(bin.to_path_buf())
+                .chain(env::split_paths(&env::var_os("PATH").unwrap())),
+        )?;
+        let status = Command::new(env::current_exe()?)
+            .args(["--exact", "usb_password_and_key_rotation", "--nocapture"])
+            .env(VAR, bin)
+            .env("HOME", bin)
+            .env("PATH", path)
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    };
+    let dir = std::path::PathBuf::from(path);
+    assert_eq!(std::env::home_dir(), Some(dir.clone()));
+    assert_eq!(
+        env::split_paths(&env::var_os("PATH").unwrap()).next(),
+        Some(dir.clone())
+    );
+    assert!(dir.join("iproxy").is_file() && dir.join("idevice_id").is_file());
+    fs::create_dir(dir.join(".ssh"))?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(24), usb_contract(&dir)).await?
+        })
+}
+
+async fn usb_contract(dir: &std::path::Path) -> anyhow::Result<()> {
+    use r_shell_core::{
+        connections,
+        ssh::{SshClient, host_key},
+    };
+    use russh::keys::{Algorithm, HashAlg, PrivateKey};
+    use std::{fs, sync::Arc};
+    use tokio::net::TcpListener;
+    struct Login(Arc<AtomicUsize>);
+    impl russh::server::Handler for Login {
+        type Error = anyhow::Error;
+        async fn auth_password(
+            &mut self,
+            user: &str,
+            value: &str,
+        ) -> anyhow::Result<russh::server::Auth> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            assert!(user == "fixture" && value == "demo-only");
+            Ok(russh::server::Auth::Accept)
+        }
+    }
+    let listen = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let remote = listen.local_addr()?.port();
+    let local = TcpListener::bind(("127.0.0.1", 0))
+        .await?
+        .local_addr()?
+        .port();
+    let old = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap();
+    let fresh = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap();
+    let fp = fresh.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let path = dir.join(".ssh/known_hosts");
+    let prefix = format!(
+        "# preserved\nalias.invalid {}",
+        old.public_key().to_openssh()?
+    );
+    let original = format!(
+        "{prefix}\n[127.0.0.1]:{local} {}\n",
+        old.public_key().to_openssh()?
+    );
+    fs::write(&path, &original)?;
+    let count = Arc::new(AtomicUsize::new(0));
+    let log = count.clone();
+    let server = tokio::spawn(async move {
+        let config = Arc::new(russh::server::Config {
+            keys: vec![fresh],
+            ..Default::default()
+        });
+        while let Ok((socket, _)) = listen.accept().await {
+            if let Ok(session) =
+                russh::server::run_stream(config.clone(), socket, Login(log.clone())).await
+            {
+                tokio::spawn(session);
+            }
+        }
+    });
+    let saved = serde_json::from_value(
+        serde_json::json!({"id":"test","name":"demo","username":"fixture","protocol":"SSH",
+        "host":"127.0.0.1","port":local,"tags":["platform:ios"],"auth_method":"password","password":"demo-only",
+        "description":format!("iproxy {local}→{remote} (USB)") }),
+    )?;
+    let cfg = connections::build_ssh_config(&saved, false)?;
+    assert!(cfg.usb.is_some());
+    let listening = || std::net::TcpListener::bind(("127.0.0.1", local)).is_err();
+    let mut ssh = SshClient::new();
+    for allow in [false, true] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let connect = host_key::with_review(tx, ssh.connect(&cfg));
+        let review = async {
+            let Some(question) = rx.recv().await else {
+                return false;
+            };
+            assert!(question.detail.contains(&fp) && question.detail.contains(&local.to_string()));
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+            question.answer.send(allow).is_ok()
+        };
+        let (result, shown) = tokio::join!(connect, review);
+        assert!(shown, "no review: {result:?}");
+        if allow {
+            result?;
+        } else {
+            assert!(result.is_err());
+            assert_eq!(fs::read_to_string(&path)?, original);
+            assert!(!listening());
+        }
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert!(fs::read_to_string(&path)?.starts_with(&prefix));
+    assert!(listening());
+    let mut other = SshClient::new();
+    other.connect(&cfg).await?;
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(fs::read_to_string(dir.join("starts"))?.lines().count(), 2);
+    ssh.disconnect().await?;
+    assert!(listening());
+    other.disconnect().await?;
+    assert!(!listening());
+    let foreign = TcpListener::bind(("127.0.0.1", local)).await?;
+    assert!(ssh.connect(&cfg).await.is_err());
+    assert_eq!(foreign.local_addr()?.port(), local);
+    server.abort();
     Ok(())
 }

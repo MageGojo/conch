@@ -20,6 +20,7 @@ mod transport_tests {
             },
             jump: None,
             insecure: true,
+            usb: None,
         }
     }
 
@@ -99,6 +100,7 @@ mod transport_tests {
             },
             jump: None,
             insecure: true,
+            usb: None,
         };
 
         let result = client_write.connect(&config).await;
@@ -257,6 +259,7 @@ mod key_loading_tests {
             },
             jump: None,
             insecure: true,
+            usb: None,
         };
 
         let mut client = SshClient::new();

@@ -64,10 +64,13 @@ fn main() -> anyhow::Result<()> {
     ]));
     // Keep the native window chrome in sync with NSH, without changing the OS theme.
     let (appearance_tx, mut appearance_rx) = tokio::sync::watch::channel(appearance);
-    bridge::register(&host, rt.handle().clone(), appearance_tx);
+    let (review_tx, mut reviews) = tokio::sync::mpsc::channel(1);
+    bridge::register(&host, rt.handle().clone(), appearance_tx, review_tx);
     nsh_platform_gpui::set_ui_sets(vec![nsh_base::registry_of([ui_set::CONNECTION_CONTROLS])]);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
+        cx.on_app_quit(|_| async { r_shell_core::ssh::usb::shutdown() })
+            .detach();
         cx.spawn(async move |cx| {
             while let Some(call) = pick_rx.recv().await {
                 let kind = call.data()["kind"].as_str().unwrap_or_default();
@@ -162,6 +165,34 @@ fn main() -> anyhow::Result<()> {
                         view.on_error(|err| eprintln!("NSH: {err}"));
                     }
                     cx.activate(true);
+                    // Only the native window can answer. No JS, MCP or ACP endpoint
+                    // accepts fingerprints, trusted keys or approval decisions.
+                    cx.spawn(async move |cx| {
+                        use gpui_kit::{PromptButton, PromptLevel};
+                        while let Some(review) = reviews.recv().await {
+                            if review.answer.is_closed() {
+                                continue;
+                            }
+                            let result = handle.update(cx, |_, window, cx| {
+                                window.prompt(
+                                    PromptLevel::Warning,
+                                    "SSH 主机密钥发生变化，是否更新？",
+                                    Some(&review.detail),
+                                    &[
+                                        PromptButton::cancel("取消"),
+                                        PromptButton::new("已核对，更新并连接"),
+                                    ],
+                                    cx,
+                                )
+                            });
+                            let ok = match result {
+                                Ok(answer) => matches!(answer.await, Ok(1)),
+                                Err(_) => false,
+                            };
+                            let _ = review.answer.send(ok);
+                        }
+                    })
+                    .detach();
                 }
                 Err(e) => {
                     eprintln!("Cannot open desktop: {e}");
@@ -171,6 +202,7 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
     });
+    r_shell_core::ssh::usb::shutdown();
     drop(rt);
     Ok(())
 }

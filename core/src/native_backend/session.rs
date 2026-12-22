@@ -220,7 +220,13 @@ impl Sessions {
         let Some(next) = target.or_else(|| s.target.clone()) else {
             bail!("session closed")
         };
-        let result = tokio::time::timeout(Duration::from_secs(32), next.connect(id))
+        // A foreground host-key review may take up to 90 s, outside each dial timeout.
+        let limit = if crate::ssh::host_key::interactive() {
+            145
+        } else {
+            32
+        };
+        let result = tokio::time::timeout(Duration::from_secs(limit), next.connect(id))
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("connection timed out")));
         match result {

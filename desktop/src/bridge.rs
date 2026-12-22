@@ -41,6 +41,7 @@ pub fn register(
     host: &HostChannel,
     runtime: Handle,
     appearance: tokio::sync::watch::Sender<nsh_platform_gpui::Appearance>,
+    reviews: tokio::sync::mpsc::Sender<r_shell_core::ssh::host_key::Question>,
 ) {
     let tasks = runtime.clone();
     host.handle("settings", move |call| {
@@ -64,15 +65,21 @@ pub fn register(
     // Only the view that opened the PTY may receive its redraw notifications.
     let terminals = app.clone();
     let tasks = runtime.clone();
+    let pty_reviews = reviews.clone();
     host.handle("pty", move |mut call| {
         let state = terminals.clone();
         let data = call.take_data();
         let events = call.sender();
+        let prompts = pty_reviews.clone();
         tasks.spawn(async move {
-            let result = state
+            let task = state
                 .interactive
-                .handle(&state.sessions, text(&data, "id"), &data, events)
-                .await;
+                .handle(&state.sessions, text(&data, "id"), &data, events);
+            let result = if text(&data, "action") == "open" {
+                r_shell_core::ssh::host_key::with_review(prompts, task).await
+            } else {
+                task.await
+            };
             call.reply(result.map_err(|err| format!("{err:#}")));
         });
     });
@@ -115,11 +122,35 @@ pub fn register(
     ] {
         let state = app.clone();
         let rt = runtime.clone();
+        let tx = reviews.clone();
         host.handle(op, move |mut call| {
             let state = state.clone();
             let data = call.take_data();
+            let prompts = tx.clone();
             rt.spawn(async move {
-                let result = state.handle(op, &data).await;
+                let task = state.handle(op, &data);
+                // Do not solicit trust from periodic background samples or agent calls.
+                let result = if matches!(
+                    op,
+                    "connect"
+                        | "reconnect"
+                        | "list"
+                        | "command"
+                        | "services"
+                        | "forward"
+                        | "read"
+                        | "write"
+                        | "upload"
+                        | "download"
+                        | "rename"
+                        | "delete"
+                        | "importRun"
+                ) || (op == "stats" && data["foreground"] == true)
+                {
+                    r_shell_core::ssh::host_key::with_review(prompts, task).await
+                } else {
+                    task.await
+                };
                 call.reply(result.map_err(|err| format!("{err:#}")));
             });
         });

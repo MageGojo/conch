@@ -260,6 +260,7 @@ impl McpBridge {
                 auth_method,
                 jump: None,
                 insecure: params.insecure,
+                usb: None,
             },
             profile,
         ))

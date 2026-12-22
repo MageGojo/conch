@@ -79,7 +79,7 @@ export function Monitor(p: { compact?: boolean }) {
               {selected()
                 ? <Button text="本机" compact icon="laptop" click={() => visit("监控", "")} />
                 : null}
-              <Button text="刷新" compact icon="reboot" click={sample} />
+              <Button text="刷新" compact icon="reboot" click={()=>sample(true)} />
             </View>
           )}
       </View>
