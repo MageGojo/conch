@@ -105,6 +105,18 @@ async fn agent_auth(h: &mut Handle, user: &str) -> Result<bool> {
     Ok(false)
 }
 
+fn usb_interrupted(err: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    match err.downcast_ref::<russh::Error>() {
+        Some(russh::Error::Disconnect) => true,
+        Some(russh::Error::IO(e)) => matches!(
+            e.kind(),
+            BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof
+        ),
+        _ => false,
+    }
+}
+
 async fn dial(
     config: &SshConfig,
     via: Option<&Handle>,
@@ -129,7 +141,7 @@ async fn dial(
         keepalive_max: 3,
         ..Default::default()
     });
-    let handler = Client {
+    let handler = |approved| Client {
         host: config.host.clone(),
         port: config.port,
         insecure: config.insecure,
@@ -137,8 +149,8 @@ async fn dial(
         _usb: usb.clone(),
     };
     let mut h = tokio::time::timeout(Duration::from_secs(12), async {
-        match via {
-            Some(gateway) => {
+        match (via, usb.as_ref()) {
+            (Some(gateway), _) => {
                 let hop = gateway
                     .channel_open_direct_tcpip(
                         config.host.as_str(),
@@ -147,14 +159,35 @@ async fn dial(
                         0,
                     )
                     .await?;
-                client::connect_stream(settings, hop.into_stream(), handler).await
+                client::connect_stream(settings, hop.into_stream(), handler(approved)).await
             }
-            None => match usb {
-                Some(lease) => {
-                    client::connect_stream(settings, lease.stream().await?, handler).await
+            (None, Some(lease)) => {
+                // Retry a broken transport once on the same pinned iproxy.
+                // Never replay key approvals, authentication or commands.
+                let mut retry = approved.is_none() && lease.is_pinned();
+                let mut decision = approved;
+                loop {
+                    let result = client::connect_stream(
+                        settings.clone(),
+                        lease.stream().await?,
+                        handler(decision.take()),
+                    )
+                    .await;
+                    match result {
+                        Err(err) if usb_interrupted(&err) && retry => {
+                            retry = false;
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                        }
+                        Err(err) if usb_interrupted(&err) => {
+                            break Err(err).context("USB 转发在 SSH 握手阶段断开，尚未验证密码");
+                        }
+                        other => break other,
+                    }
                 }
-                None => client::connect(settings, (&config.host[..], config.port), handler).await,
-            },
+            }
+            (None, None) => {
+                client::connect(settings, (&config.host[..], config.port), handler(approved)).await
+            }
         }
     })
     .await

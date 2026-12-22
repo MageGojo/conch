@@ -129,3 +129,10 @@
 - Local iOS profiles can start iproxy automatically. Port mappings come from validated tags, numeric legacy mappings or the default SSH port. Managed child handles are shared only for the same mapping, released by the last user and stopped on normal app exit. Unrelated listeners are left alone.
 - An isolated SSH server and a USB test double verified denial, successful password login after confirmation, a repeat login without prompting, port sharing, last-disconnect cleanup and collision handling. A native macOS test window showed the warning with both fingerprints. A device-side SSH service and a usable USB trust relationship remain prerequisites.
 - Clean release workspace: 162 tests passed, 6 ignored. All-target check, formatting and strict Clippy passed.
+
+## 2026-12-22 — USB handshake recovery
+
+- Automatic USB selection tolerates an empty or failing device list for up to three checks within the existing three-second deadline. Ambiguous lists still stop the connection.
+- A pinned USB transport gets one more handshake on an early disconnect, using the same forward and device within the original timeout. Host-key decisions, login attempts and remote commands are not replayed by this recovery path.
+- A disposable relay reproduced initial enumeration errors and a dropped socket. It verified successful recovery, rejection of ambiguous devices and cleanup after a persistent disconnect. The release workspace passed 163 tests with 6 ignored.
+- Physical validation remains open. USB transaction timeouts and address assignment failures were observed below SSH; a local listener or a stored password alone is not proof of device login.

@@ -112,31 +112,43 @@ async fn device_for(mapping: &Mapping) -> Result<Option<String>> {
     let Some(list) = program("idevice_id") else {
         return Ok(None);
     };
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::process::Command::new(list)
-            .arg("-l")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
+    // A USB reconnect can briefly leave the mux list empty or unavailable.
+    // Never treat ambiguity or malformed output as a transient absence.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut delays = [0, 350, 650].into_iter().peekable();
+        while let Some(delay_ms) = delays.next() {
+            if delay_ms != 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let output = tokio::process::Command::new(&list)
+                .arg("-l")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output()
+                .await
+                .context("无法运行 USB 设备检测")?;
+            if !output.status.success() {
+                if delays.peek().is_none() {
+                    bail!("USB 设备检测失败，尚未验证密码");
+                }
+                continue;
+            }
+            let text = std::str::from_utf8(&output.stdout)?;
+            let mut ids = text.lines().map(str::trim).filter(|id| !id.is_empty());
+            let Some(id) = ids.next() else {
+                continue;
+            };
+            ensure!(
+                ids.next().is_none(),
+                "已连接多台设备，请为此连接指定 usb-udid 标签以免连错"
+            );
+            ensure!(valid_device(id), "USB 设备标识格式异常");
+            return Ok(Some(id.to_owned()));
+        }
+        bail!("没有检测到 USB 设备，尚未验证密码。请检查数据线及手机连接")
+    })
     .await
-    .context("USB 设备检测超时")??;
-    ensure!(
-        result.status.success(),
-        "USB 设备检测失败，请检查手机连接与信任状态"
-    );
-    let text = std::str::from_utf8(&result.stdout)?;
-    let mut ids = text.lines().map(str::trim).filter(|id| !id.is_empty());
-    let id = ids
-        .next()
-        .context("没有检测到 USB 设备，请连接并解锁手机")?;
-    ensure!(
-        ids.next().is_none(),
-        "已连接多台设备，请为此连接指定 usb-udid 标签以免连错"
-    );
-    ensure!(valid_device(id), "USB 设备标识格式异常");
-    Ok(Some(id.to_owned()))
+    .context("USB 设备检测超时，尚未验证密码")?
 }
 
 struct Proxy {
@@ -238,6 +250,14 @@ impl Lease {
         });
         Ok((Owner(Arc::downgrade(&lease)), lease))
     }
+    pub(super) fn is_pinned(&self) -> bool {
+        self.proxy
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|proxy| proxy.mapping.device.is_some())
+    }
+
     pub(super) async fn stream(&self) -> Result<TcpStream> {
         let proxy = self
             .proxy
