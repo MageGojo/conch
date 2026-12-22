@@ -83,10 +83,12 @@ SFTP and Git run on demand over SSH. The temporary FTP bridge requires a non-roo
 
 ## Connect an external AI client
 
-Conch exposes tools to a client you choose. It does not start a model. **Selecting a connection is not authorization.** MCP and ACP use independent, time-limited permissions.
+Conch exposes tools to a client you choose. It does not start a model. **Selecting a connection is not authorization.** MCP and ACP have separate permissions and credentials.
+
+**Desktop:** Select the allowed connections, choose **Persistent** (长期) and start each service once. Configure the client with the MCP HTTP token or ACP adapter settings. Conch restores the same grant at launch. Pause keeps the credential, while **Revoke** invalidates it. For temporary access choose 15, 30 or 60 minutes. Existing temporary credentials cannot be recovered after the old process exits.
 
 - **MCP:** For a local client that launches a stdio server, use the example below. It grants access to the saved `dev` profile for 30 minutes without enabling command execution or writes. For Streamable HTTP, configure a separate `CONCH_MCP_TOKEN` through your secret manager. The default endpoint is `http://127.0.0.1:9123/mcp`.
-- **ACP:** In the desktop ACP tab, select and authorize a connection, start ACP and copy the adapter configuration into the trusted client. It launches `r-shell acp --stdio` or the packaged adapter. Keep the temporary configuration private. Try `/connections`, then `/open <id>` and `/stats <session_id>`.
+- **ACP:** In the desktop ACP tab, select and authorize a connection, start ACP and copy the adapter configuration into the trusted client. It launches `r-shell acp --stdio` or the packaged adapter. Keep this configuration private. Try `/connections`, then `/open <id>` and `/stats <session_id>`.
 
 ```json
 {

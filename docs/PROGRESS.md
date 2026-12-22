@@ -115,3 +115,10 @@
 
 - The bottom command field now edits a per-session draft. Only a nonempty Enter submits one line to the current PTY; a new PTY resets the draft. The terminal area retains direct keys, multiline paste confirmation and event-driven redraws. Only the active area shows its cursor.
 - In an isolated macOS PTY fixture, typing, cursor movement, backspace and Chinese composition in the field produced zero writes. Enter produced one complete line. Clicking terminal text or blank space restored direct input without sending the draft. Release tests: 154 passed, 6 ignored.
+
+## 2026-12-22 — desktop grants and iOS SSH diagnostics
+
+- MCP and ACP have separate long-lived grants with independent pause, startup restore and revocation. Scope, pinned target digest and bearer token use the OS credential store. The application directory contains only random slot references and startup flags. Temporary and CLI sessions retain deadlines. Existing clients need one initial setup because the previous process stored no recoverable token.
+- The desktop reports whether a password is already stored without filling the editor with it. Blank credentials on MCP metadata updates are ignored. A host-key change fails before user authentication and reports the presented fingerprint. iOS loopback refusal points to the local port forward.
+- Isolated native restart exercise: fresh desktop process accepted both original tokens, denied cross-use, preserved a pause across restarts, rejected revoked credentials and refused a changed target. The test substituted an in-memory credential store and ephemeral loopback ports. Production Keychain prompts and physical phone logins are not covered by that test. The fresh packaged application opened with neither listener active.
+- Release tests: 158 passed on the clean project snapshot and 159 with the pre-existing local transport changes, 6 ignored in each. Strict Clippy, formatting and all-target checks passed on the clean snapshot.
