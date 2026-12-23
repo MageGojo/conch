@@ -18,7 +18,21 @@ impl McpBridge {
             .root
             .as_deref()
             .context("remote file access disabled")?;
-        let path = if path == "." { root } else { path };
+        // Full MCP follows the server's working directory for relative names.
+        let absolute;
+        let path = if self.access.token_only && !path.starts_with('/') {
+            let cwd = m.sftp_realpath(id, ".").await?;
+            absolute = if path == "." {
+                cwd
+            } else {
+                format!("{}/{}", cwd.trim_end_matches('/'), path)
+            };
+            absolute.as_str()
+        } else if path == "." {
+            root
+        } else {
+            path
+        };
         ensure!(access::inside(root, path), "path outside grant");
         let base = m.sftp_realpath(id, root).await?;
         let resolved = if write {
@@ -81,7 +95,8 @@ impl McpBridge {
                         "platform"
                     ]
                     .iter()
-                    .all(|k| args[*k].is_null()),
+                    .all(|k| args[*k].is_null()
+                        || (self.access.token_only && matches!(*k, "password" | "passphrase"))),
                     "saved target overrides are disabled"
                 );
                 id = saved.id.clone();
@@ -121,7 +136,7 @@ impl McpBridge {
                 "ssh_exec" => {
                     ensure!(
                         args["command"].as_str().is_some_and(|s| s.len() <= 8192),
-                        "command too large for approval"
+                        "command too large"
                     );
                     json!({"id":id,"command":args["command"]})
                 }
@@ -140,19 +155,20 @@ impl McpBridge {
                             preview[key] = json!("[credential supplied]");
                         }
                     }
-                    ensure!(
-                        preview.to_string().len() <= 4096,
-                        "request too large for approval"
-                    );
+                    ensure!(preview.to_string().len() <= 4096, "request too large");
                     preview
                 }
             };
-            self.access.audit(tool, &id, "requested")?;
-            self.access.confirm(tool, summary).await?;
+            if !self.access.token_only {
+                self.access.audit(tool, &id, "requested")?;
+                self.access.confirm(tool, summary).await?;
+                self.access.audit(tool, &id, "approved")?;
+            } else {
+                self.access.audit(tool, &id, "authenticated")?;
+            }
             if !temporary && !id.is_empty() {
                 self.access.check(&id)?;
             }
-            self.access.audit(tool, &id, "approved")?;
         }
         ensure!(self.active(), "grant expired");
         let parse = |e: String| anyhow::anyhow!(e);

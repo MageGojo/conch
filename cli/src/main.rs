@@ -117,7 +117,8 @@ struct McpArgs {
     /// Local client alias for audit entries.
     #[arg(long, default_value = "local")]
     client: String,
-    /// Authorized saved connection ID or unique name (repeatable). No targets by default.
+    /// Scope the client to saved connections (repeatable). Without scope options,
+    /// HTTP grants all tools to the token holder; stdio grants no targets.
     #[arg(long = "allow")]
     targets: Vec<String>,
     /// Optional absolute remote root for file reads and listings.
@@ -912,7 +913,18 @@ async fn cmd_mcp(args: McpArgs) -> Result<()> {
             "HTTP requires CONCH_MCP_TOKEN from your secret manager; use --stdio for a local pipe",
         )?
     };
-    let bridge = mcp::McpBridge::for_client(mode, grant, token, false)?;
+    let scoped = !grant.targets.is_empty()
+        || grant.root.is_some()
+        || grant.exec
+        || grant.write
+        || grant.manage
+        || grant.adhoc;
+    let bridge = if args.stdio || scoped {
+        mcp::McpBridge::for_client(mode, grant, token, false)?
+    } else {
+        eprintln!("MCP HTTP: the bearer token authorizes all connections and tools.");
+        mcp::McpBridge::authenticated_http(mode, grant.client, grant.minutes, token, None)?
+    };
     if args.stdio {
         // stdout is the MCP framing channel — never println! here.
         eprintln!("Conch MCP server (stdio) ready");

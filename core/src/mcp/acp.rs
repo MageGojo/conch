@@ -278,6 +278,10 @@ pub async fn serve(
     listener: TcpListener,
     stop: CancellationToken,
 ) -> Result<()> {
+    ensure!(
+        !bridge.access.token_only,
+        "MCP credentials cannot serve ACP"
+    );
     ensure!(listener.local_addr()?.ip().is_loopback(), "loopback only");
     let worker = bridge.clone();
     let accept = async {

@@ -84,7 +84,7 @@ export function Settings() {
       <View style={{ ...card(), padding: 18, gap: 10 }}>
         <View style={{...row,gap:10,flexWrap:"wrap"}}>
           <Icon name="network" color={c().accent} size={18} />
-          <Text style={{...label(),flex:1}}>MCP 服务 · {service().running?"已开启":"已关闭"}</Text>
+          <Text style={{...label(),flex:1}}>MCP · 令牌授权全部工具 · {service().running?"已开启":"已关闭"}</Text>
           <Button id="settings-toggle-mcp" compact text={service().running?(service().saved?"暂停 MCP":"停止 MCP"):service().saved?"恢复 MCP":"启动 MCP"} kind={service().running?"danger":"primary"} click={toggleMcp}/>
           <Button compact text="MCP 操作记录" click={()=>showAgent("MCP")}/>
           <Button compact text="ACP 服务" click={()=>showAgent("ACP")}/>
@@ -96,7 +96,7 @@ export function Settings() {
             <Text style={{...label(),...fill}}>{kind+" · "+(state().saved?"启动时恢复长期授权":"首次授权后可自动恢复")}</Text>
             {state().saved?<Button compact text={state().autoStart?"已开启":"已关闭"} kind={state().autoStart?"accent":"plain"}
               click={()=>kind==="ACP"?manageAcp("auto"):manage("auto")}/>:null}
-            <Button compact text="管理授权" click={()=>showAgent(kind)}/>
+            <Button compact text={kind==="MCP"?"管理令牌":"管理授权"} click={()=>showAgent(kind)}/>
           </View>;
         })}
       </View>

@@ -6,7 +6,7 @@ import { acp, call, machine, message, service } from "./workspace";
 type Entry={id:number; time:number; status:string; client:string; target:string; tool:string; ms?:number};
 type Detail={id:number;request:string;response:string;status:string};
 const states:Record<string,string>={running:"进行中",ok:"成功",failed:"失败",denied:"拒绝或超时",cancelled:"已取消",
-  requested:"申请审批",approved:"已允许","failed-or-denied":"失败或拒绝"};
+  authenticated:"令牌已验证",requested:"申请审批",approved:"已允许","failed-or-denied":"失败或拒绝"};
 function clock(time:number){
   const d=new Date(time*1000);
   return [d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,"0")).join("/")+" "+

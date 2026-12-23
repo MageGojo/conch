@@ -2,7 +2,7 @@ import { cleanup, Clipboard, Scroll, signal, Text, View, windowSize } from "nsh"
 import { Collapsible } from "nsh/base";
 import { Activity } from "./Activity";
 import { Acp } from "./Acp";
-import { acp, acpGrant, grant as mcpGrant, service as mcpService, manageAcp, acpBusy, agentTab, showAgent, mcpBusy, toggleMcp } from "./workspace";
+import { acp, acpGrant, grant as mcpGrant, manageAcp, acpBusy, agentTab, showAgent, mcpBusy, toggleMcp } from "./workspace";
 import { Button, Divider, Dot, Field } from "./Controls";
 import { type Glyph, Icon } from "./Icon";
 import { card, center, colors as c, fill, heading, label, row } from "./theme";
@@ -114,11 +114,42 @@ function Uptime() {
   return <Text style={label()}>{format()}</Text>;
 }
 
-function Access(p:{inbound?:boolean}){
-  const grant=p.inbound?acpGrant:mcpGrant;
-  const service=p.inbound?acp:mcpService;
+function copyMcp(header: boolean) {
+  action("copy-token", async () => {
+    const token = await call<string>("mcp", {action:"copyToken"});
+    if (await Clipboard.writeText(header ? "Bearer " + token : token) === "failed") throw Error("复制失败");
+    notice.set(header ? "已复制 Authorization 的值，包含 Bearer 前缀" : "已复制令牌，不含 Bearer 前缀");
+  });
+}
+
+function McpAccess() {
+  const duration = () => service().grant?.minutes ?? mcpGrant().minutes;
+  return <View style={{gap:9}}>
+    <Text style={label()}>令牌验证通过即可使用全部连接和工具，包括执行命令、读写文件和管理连接，无需逐次审批。</Text>
+    <View style={{...row,gap:8,flexWrap:"wrap"}}>
+      {service().running || service().saved
+        ? <Text style={{...label(),...fill}}>{service().saved ? "长期有效 · 暂停保留令牌，撤销立即失效" : duration()+" 分钟 · 停止或到期后失效"}</Text>
+        : <View style={{...row,gap:8,flexWrap:"wrap"}}>
+            <View style={{width:150}}><Field hint="审计名称（可选）" value={mcpGrant().client} change={client=>mcpGrant.set({...mcpGrant(),client})}/></View>
+            {[0,15,30,60].map(n=><Button id={"mcp-duration-"+n} compact text={n?n+" 分钟":"长期"}
+              kind={duration()===n?"accent":"plain"} click={()=>mcpGrant.set({...mcpGrant(),minutes:n})}/>)}
+          </View>}
+      {service().saved?<Button compact text={service().autoStart?"随应用启动：开":"随应用启动：关"}
+        id="auto-mcp" kind={service().autoStart?"accent":"plain"} click={()=>manage("auto")}/>:null}
+    </View>
+    {service().running?<View style={{...row,gap:9,flexWrap:"wrap"}}>
+      <Text style={label()}>请求头 Authorization</Text>
+      <Button id="copy-mcp-header" compact text="复制 Bearer 值" icon="copy" click={()=>copyMcp(true)}/>
+    </View>:null}
+    {service().warning?<Text style={{...label(),color:c().danger}}>{service().warning}</Text>:null}
+  </View>;
+}
+
+function AcpAccess(){
+  const grant=acpGrant;
+  const service=acp;
   const now=()=>service().grant||grant();
-  const tag=p.inbound?"acp":"mcp";
+  const tag="acp";
   const duration=()=>now().minutes ? now().minutes+" 分钟" : "长期有效";
   const summary=()=>service().saved&&!service().running
     ?"长期授权已保存 · 恢复服务时复用原配置"
@@ -129,7 +160,7 @@ function Access(p:{inbound?:boolean}){
     grant.set({...grant(), targets:before.includes(id)?before.filter(v=>v!==id):[...before,id]});
   };
   const copyToken=()=>action("copy-token",async()=>{
-    const token=await call<string>(p.inbound?"acp":"mcp",{action:"copyToken"});
+    const token=await call<string>("acp",{action:"copyToken"});
     const status=await Clipboard.writeText(token);
     if(status==="failed")throw Error("复制失败");
     notice.set("已复制访问令牌，请仅交给受信任的客户端");
@@ -139,21 +170,21 @@ function Access(p:{inbound?:boolean}){
       <Text style={{...label(),...fill}}>{summary()}</Text>
       {service().saved?<Button compact text={service().autoStart?"随应用启动：开":"随应用启动：关"}
         id={"auto-"+tag} kind={service().autoStart?"accent":"plain"}
-        click={()=>p.inbound?manageAcp("auto"):manage("auto")}/>:null}
+        click={()=>manageAcp("auto")}/>:null}
     </View>
     {service().warning?<Text style={{...label(),color:c().danger}}>{service().warning}</Text>:null}
     {service().saved&&!service().running?<Text style={label()}>恢复不会更换令牌。更改授权范围或更换客户端，请先撤销。</Text>
     :service().running?<View style={{gap:8}}>
       <View style={{...row,gap:8,flexWrap:"wrap"}}>
         <Text style={label()}>{now().client+(service().saved?" · 暂停保留令牌，撤销后原配置失效":" · 停止或到期后失效")}</Text>
-        <Button id={p.inbound?"copy-acp-token":"copy-token"} compact text="复制访问令牌" icon="key" kind="accent" click={copyToken}/>
+        <Button id={"copy-acp-token"} compact text="复制访问令牌" icon="key" kind="accent" click={copyToken}/>
       </View>
     </View>:<View style={{gap:8}}>
       <View style={{...row,gap:8,flexWrap:"wrap"}}>
         <View style={{...fill,minWidth:100}}><Field hint="客户端名称" value={grant().client} change={v=>grant.set({...grant(),client:v})}/></View>
-        <Button id={p.inbound?"choose-acp":"choose-mcp"} text={machine(selected()) ? name(selected()) : "选择连接"} icon="server" compact
+        <Button id={"choose-acp"} text={machine(selected()) ? name(selected()) : "选择连接"} icon="server" compact
           kind="accent" click={chooseConnection}/>
-        {machine(selected()) ? <Button id={p.inbound?"acp-grant":"grant-target"} text={grant().targets.includes(selected())?"移除选中连接":"授权选中连接"}
+        {machine(selected()) ? <Button id={"acp-grant"} text={grant().targets.includes(selected())?"移除选中连接":"授权选中连接"}
           kind="accent" click={()=>toggle(selected())}/> : null}
         {[0,15,30,60].map(n=><Button id={tag+"-duration-"+n} compact text={n?n+" 分钟":"长期"} kind={grant().minutes===n?"accent":"plain"} click={()=>grant.set({...grant(),minutes:n})}/>)}
       </View>
@@ -163,7 +194,6 @@ function Access(p:{inbound?:boolean}){
         <Text style={label()}>逐次审批</Text>
         <Button compact text="执行命令" kind={grant().exec?"danger":"plain"} click={()=>grant.set({...grant(),exec:!grant().exec})}/>
         {grant().root?<Button compact text="写入文件" kind={grant().write?"danger":"plain"} click={()=>grant.set({...grant(),write:!grant().write})}/>:null}
-        {!p.inbound?<Button compact text="管理连接" kind={grant().manage?"danger":"plain"} click={()=>grant.set({...grant(),manage:!grant().manage})}/>:null}
         <Button compact text="重置为只读" click={()=>grant.set({...grant(),root:null,targets:[],exec:false,write:false,manage:false})}/>
       </View>
     </View>}
@@ -178,7 +208,7 @@ function ProtocolMode() {
       {service().running || service().saved
         ? (
           <Text style={label()}>
-            {service().saved&&!service().running?"沿用已保存的模式":mode() === "stateless" ? "仅新版 · 无状态" : "自动兼容"} · {service().saved?"撤销后可切换":"停止后可切换"}
+            {service().saved&&!service().running?"沿用已保存的模式":mode() === "stateless" ? "仅新版 · 无状态" : "自动兼容"}
           </Text>
         )
         : (
@@ -217,7 +247,7 @@ function ServiceCard() {
       </View>
       <Divider />
       <ProtocolMode />
-      <Access />
+      <McpAccess />
       <Endpoint title="MCP 端点" text={service().url} />
       <View
         role="button"
@@ -225,13 +255,13 @@ function ServiceCard() {
         style={{ ...row, gap: 5, cursor: "pointer" }}
       >
         <Icon name={stdio() ? "down" : "right"} size={14} />
-        <Text style={label()}>使用 stdio 连接</Text>
+        <Text style={label()}>独立 stdio（不使用桌面令牌）</Text>
       </View>
       {stdio()
         ? (
           <Endpoint
             title="本机命令"
-            text={"r-shell mcp --stdio" + (preferences().mcpMode === "stateless" ? " --stateless" : "")}
+            text={"r-shell mcp --stdio --allow <连接ID>" + (preferences().mcpMode === "stateless" ? " --stateless" : "")}
           />
         )
         : null}
@@ -243,21 +273,12 @@ function McpBody() {
   const expanded = signal(!service().running);
   return (
     <Scroll smoothWheel testID="mcp-page" style={fill} contentStyle={{ padding: 18, gap: 14 }}>
-      <Each of={service().pending||[]} key={p=>p.request}>{(p)=>
-        <View style={{...card(),padding:12,gap:8}}>
-          <Text style={heading()}>{p().client+" · "+p().tool}</Text>
-          <Text selectable style={label()}>{JSON.stringify(p().summary)}</Text>
-          <View style={{...row,gap:6}}>
-            <Button id={"mcp-deny-"+p().request} text="拒绝" click={()=>manage("deny",p().request)}/>
-            <Button id={"mcp-allow-"+p().request} text="仅允许这一次" kind="danger" click={()=>manage("approve",p().request)}/>
-          </View>
-        </View>
-      }</Each>
       <View style={{ ...row, gap: 10 }}>
-        <Text style={{ ...heading(), fontSize: 15 }}>服务信息与授权</Text>
+        <Text style={{ ...heading(), fontSize: 15 }}>令牌验证 · 全部工具</Text>
         <Text numberOfLines={1} style={{...label(),...fill}}>
           {service().running ? service().url : "仅本机 · HTTP / stdio"}
         </Text>
+        {service().running?<Button id="copy-token" compact text="复制访问令牌" icon="key" kind="accent" click={()=>copyMcp(false)}/>:null}
         <Button id="service-details" compact text={expanded() ? "收起" : "展开"}
           icon={expanded() ? "up" : "down"} click={() => expanded.set(!expanded())}/>
       </View>
@@ -324,7 +345,7 @@ export function Mcp() {
           kind={acp().running?"danger":"primary"} icon={acp().running?"stop":"play"}
           click={()=>manageAcp(acp().running?"stop":"start")}/>}
     </View>
-    {mcp()?<McpBody/>:<Acp access={<Access inbound/>} approvals={<View style={{gap:8}}>
+    {mcp()?<McpBody/>:<Acp access={<AcpAccess/>} approvals={<View style={{gap:8}}>
       <Each of={acp().pending||[]} key={p=>p.request}>{(p)=>
         <View style={{...card(),padding:12,gap:8}}>
           <Text style={heading()}>{p().client+" · "+p().tool}</Text>

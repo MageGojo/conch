@@ -54,6 +54,8 @@ struct Pending {
 
 pub(super) struct Access {
     pub grant: Grant,
+    // Set by the authenticated HTTP constructor, never by client JSON.
+    pub(super) token_only: bool,
     pins: BTreeMap<String, [u8; 32]>,
     until: Option<Instant>,
     pub(super) registration: Option<super::remember::Registration>,
@@ -106,12 +108,41 @@ pub fn new_token() -> String {
 }
 
 impl Access {
-    pub fn build(grant: Grant, token: String, graphical: bool) -> Result<Self> {
+    pub(super) fn authenticated(
+        client: String,
+        minutes: u64,
+        token: Zeroizing<String>,
+        graphical: bool,
+    ) -> Result<Self> {
+        let grant = Grant {
+            client,
+            minutes,
+            root: Some("/".into()),
+            exec: true,
+            write: true,
+            manage: true,
+            adhoc: true,
+            ..Default::default()
+        };
+        let until = if minutes == 0 && graphical {
+            None
+        } else {
+            Some(Self::deadline(minutes)?)
+        };
+        let mut access = Self::checked(grant, token, graphical, until)?;
+        access.token_only = true;
+        Ok(access)
+    }
+
+    fn deadline(minutes: u64) -> Result<Instant> {
         ensure!(
-            (1..=1440).contains(&grant.minutes),
+            (1..=1440).contains(&minutes),
             "grant duration must be 1–1440 minutes"
         );
-        let until = Instant::now() + Duration::from_secs(grant.minutes * 60);
+        Ok(Instant::now() + Duration::from_secs(minutes * 60))
+    }
+    pub fn build(grant: Grant, token: String, graphical: bool) -> Result<Self> {
+        let until = Self::deadline(grant.minutes)?;
         Self::checked(grant, Zeroizing::new(token), graphical, Some(until))
     }
     pub(super) fn persistent(grant: Grant, token: Zeroizing<String>) -> Result<Self> {
@@ -164,6 +195,7 @@ impl Access {
             until,
             grant,
             pins,
+            token_only: false,
             token,
             revoked: Default::default(),
             registration: None,
@@ -196,12 +228,22 @@ impl Access {
         }
         true
     }
-    pub fn authentic(&self, value: &str) -> bool {
+    fn matches_token(&self, candidate: &str) -> bool {
         use subtle::ConstantTimeEq;
-        self.valid()
-            && value.strip_prefix("Bearer ").is_some_and(|candidate| {
-                bool::from(candidate.as_bytes().ct_eq(self.token.as_bytes()))
-            })
+        self.valid() && bool::from(candidate.as_bytes().ct_eq(self.token.as_bytes()))
+    }
+
+    pub fn authentic(&self, value: &str) -> bool {
+        value
+            .strip_prefix("Bearer ")
+            .is_some_and(|candidate| self.matches_token(candidate))
+    }
+
+    pub(super) fn authentic_http(&self, value: &str) -> bool {
+        value.split_once(' ').is_some_and(|(scheme, candidate)| {
+            scheme.eq_ignore_ascii_case("Bearer")
+                && self.matches_token(candidate.trim_start_matches(' '))
+        })
     }
     pub fn tool(&self, tool: &str) -> bool {
         match tool {
@@ -222,10 +264,11 @@ impl Access {
     }
     pub fn allowed(&self, w: &PersistedWorkspace, c: &SavedConnection) -> bool {
         self.valid()
-            && self
-                .pins
-                .get(&c.id)
-                .is_some_and(|pin| fingerprint(w, c).is_ok_and(|fresh| &fresh == pin))
+            && (self.token_only
+                || self
+                    .pins
+                    .get(&c.id)
+                    .is_some_and(|pin| fingerprint(w, c).is_ok_and(|fresh| &fresh == pin)))
     }
     pub fn check(&self, id: &str) -> Result<()> {
         ensure!(self.valid(), "grant expired or revoked");
@@ -323,6 +366,30 @@ impl Access {
 }
 
 impl McpBridge {
+    /// Unscoped HTTP only. Stdio and ACP must never accept this listener.
+    pub fn authenticated_http(
+        mode: super::McpMode,
+        client: String,
+        minutes: u64,
+        token: String,
+        activity: Option<super::Activity>,
+    ) -> Result<std::sync::Arc<Self>> {
+        ensure!(
+            minutes != 0,
+            "persistent tokens require the desktop credential store"
+        );
+        Ok(std::sync::Arc::new(Self {
+            mode,
+            access: Access::authenticated(
+                client,
+                minutes,
+                Zeroizing::new(token),
+                activity.is_some(),
+            )?,
+            activity,
+            sessions: Default::default(),
+        }))
+    }
     pub fn for_client(
         mode: super::McpMode,
         grant: Grant,
@@ -354,6 +421,10 @@ impl McpBridge {
             .filter(|(n, _)| self.access.tool(n))
             .collect()
     }
+    pub fn token_only(&self) -> bool {
+        self.access.token_only
+    }
+
     pub fn active(&self) -> bool {
         self.access.valid()
     }

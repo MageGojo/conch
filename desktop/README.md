@@ -59,15 +59,15 @@ A **local forward** exposes a destination reachable from the SSH host on this co
 
 ## External clients
 
-Both services start off. A connection selected in a picker is not a grant. Choose the target, explicitly authorize it, select a duration and grant only the operations the client needs. A file root limits file tools, not arbitrary shell commands.
+Both services are off on a new installation. MCP uses a bearer token for full access. ACP has a separate token and requires explicit targets and permissions.
 
 ### MCP
 
-![MCP grant editor with no authorized connections and the service stopped](../docs/gui/screenshots/mcp-permissions.png)
+Start MCP from the status bar, Settings or the MCP page. Use **复制访问令牌** for a token field, or **复制 Bearer 值** for the value of the `Authorization` header. Do not add `Bearer` twice. The endpoint accepts loopback requests only.
 
-The bottom switch controls the current MCP listener. Startup behavior is a separate preference. Open the protocol page to see tools, respond to approvals and inspect a recent request or result. The in-memory preview and the persistent metadata audit are separate; clearing the preview does not delete audit records.
+The token grants command execution, remote file access and connection management without an approval queue. New profiles are immediately visible. Host-key verification and remote account permissions still apply. The MCP page shows tools and recent request and result previews. Clearing previews does not erase the metadata audit.
 
-For a client that launches its own process, use `r-shell mcp --stdio` and pass explicit `--allow` targets. For desktop HTTP, authorize the selected connections, start the service and copy the access token into a trusted client. The CLI's separate stdio process retains its own limited grant.
+Standalone `r-shell mcp` HTTP uses its own `CONCH_MCP_TOKEN`. Without scope options the token grants all tools. Pass `--allow` or other scope options to run with restricted access. Stdio does not use the desktop HTTP token; `r-shell mcp --stdio --allow <ID>` authorizes the named target for inspection.
 
 ### ACP
 
@@ -79,9 +79,9 @@ After session creation, send a supported instruction such as `/tools`, `/connect
 
 ### Persistent and temporary grants
 
-**Persistent** (长期) is the default for a new desktop grant. MCP and ACP are configured separately. The first start saves the scope, connection bindings and token in the OS credential store. Automatic restore is enabled for that grant. Turning off automatic restore keeps the credentials. Pause also stops the listener; Resume starts it with the same credentials. **Revoke** stops access and removes the stored grant. Changing targets or replacing a client requires fresh authorization. An old temporary token cannot be carried across an upgrade.
+**Persistent** (长期) is the desktop default. Tokens are stored in the OS credential store. Pause stops the listener and disables automatic restoration; Resume uses the same token. **Revoke** invalidates it. Previously scoped MCP credentials do not gain full access on unattended startup. Choose Resume MCP to use the original token for all tools, or revoke it to generate another. ACP retains its target bindings and per-action approval queue.
 
-For a one-off session choose **15**, **30** or **60** minutes. These credentials expire or are discarded when stopped. Neither type restores open SSH sessions or pending approvals, and both still require local confirmation for sensitive operations.
+For a one-off session choose **15**, **30** or **60** minutes. Temporary tokens expire or are discarded when stopped. Neither service restores live SSH sessions or pending operations.
 
 ### SSH login diagnostics
 

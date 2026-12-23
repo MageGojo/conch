@@ -52,7 +52,9 @@ impl Controller {
         let manual = text(data, "action") == "start";
         let (mode, bridge) = if restoring {
             tokio::task::spawn_blocking(move || {
-                let restored = store.restore(activity)?;
+                let restored = store.resume(activity, manual && !inbound)?;
+                ensure!(inbound || restored.1.token_only(),
+                    "旧版令牌尚未扩大权限。点击「恢复 MCP」沿用原令牌开放全部工具，或撤销后重新创建。");
                 if manual {
                     store.set_auto_start(true)?;
                 }
@@ -72,7 +74,9 @@ impl Controller {
             }
             let mode = mode(data)?;
             let bridge = tokio::task::spawn_blocking(move || {
-                if grant.minutes == 0 {
+                if !inbound {
+                    store.start_mcp(mode, grant.client, grant.minutes, activity)
+                } else if grant.minutes == 0 {
                     store.create(mode, grant, activity)
                 } else {
                     McpBridge::for_desktop(mode, grant, activity)

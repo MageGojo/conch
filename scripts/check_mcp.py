@@ -29,7 +29,7 @@ def request(method, modern=True):
     return {"id": 1, "method": method, "jsonrpc": "2.0", "params": params}
 
 
-def check(method, reply):
+def check(method, reply, full=False):
     assert "error" not in reply, reply.get("error")
     result = reply["result"]
     if method == "server/discover":
@@ -39,7 +39,12 @@ def check(method, reply):
     if method == "tools/list":
         names = {t["name"] for t in result["tools"]}
         assert {"ssh_session_open", "ssh_stats", "ssh_sessions_list"} <= names, names
-        assert not {"ssh_exec","ssh_write_file","ssh_read_file","r_shell_ssh_connection_delete"} & names, names
+        sensitive = {"ssh_exec", "ssh_write_file", "ssh_read_file", "ssh_list_dir",
+                     "r_shell_ssh_connection_delete", "r_shell_ssh_connection_update", "r_shell_ssh_connection_create"}
+        if full:
+            assert sensitive <= names, names
+        else:
+            assert not sensitive & names, names
     if method == "tools/call":
         assert result["structuredContent"]["open_sessions"] == [], result
     print(method, "OK")
@@ -74,18 +79,22 @@ def assert_versions(reply, strict):
     print("advertised:", versions)
 
 
-def http_exchange(port, method, headers, modern=True, strict=False, reject=None):
+def http_exchange(port, method, headers, modern=True, strict=False, reject=None, full=True, call=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=6)
     try:
         payload = request(method, modern)
+        if call:
+            payload["params"].update(name=call[0], arguments=call[1])
         if method == "notifications/initialized":
             del payload["id"]
         request_headers = {"Content-Type": "application/json", "Authorization":"Bearer "+TOKEN, **headers}
+        if headers.get("Authorization") is None and "Authorization" in headers:
+            del request_headers["Authorization"]
         if modern or strict or reject is not None:
             request_headers["Accept"] = "application/json, text/event-stream"
         conn.request("POST", "/mcp", json.dumps(payload), request_headers)
         resp = conn.getresponse()
-        if headers.get("Authorization") == "Bearer invalid":
+        if "Authorization" in headers and headers["Authorization"] in (None, "Bearer invalid"):
             assert resp.status == 401, resp.status
             print("unauthorized client rejected")
             return
@@ -117,7 +126,10 @@ def http_exchange(port, method, headers, modern=True, strict=False, reject=None)
                         break
         else:
             result = json.loads(resp.read())
-        check(method,result)
+        if call:
+            assert "error" not in result and not result["result"].get("isError"), call[0]
+            return result["result"]["structuredContent"]
+        check(method, result, full=full)
         if method == "server/discover":
             assert_versions(result, strict)
         return resp.getheader("Mcp-Session-Id")
@@ -125,9 +137,31 @@ def http_exchange(port, method, headers, modern=True, strict=False, reject=None)
         conn.close()
 
 
-def http_test(strict=False):
+def workspace_roundtrip(port):
+    # This test runs with an isolated HOME, an ephemeral listener and no credentials.
+    def call(operation, **arguments):
+        tool = "r_shell_ssh_" + operation
+        headers = {"MCP-Protocol-Version":LATEST, "Mcp-Method":"tools/call", "Mcp-Name":tool}
+        return http_exchange(port, "tools/call", headers, call=(tool, arguments))
+
+    before = call("connections_list")["connections"]
+    assert before == []
+    item = call("connection_create", host="fixture.invalid", username="test", name="first")["connection"]
+    assert "password" not in item and "private_key_path" not in item
+    ident = item["connection_id"]
+    assert call("connections_list")["connections"][0]["connection_id"] == ident
+    call("connection_update", connection_id=ident, name="renamed")
+    assert call("connections_list")["connections"][0]["name"] == "renamed"
+    call("connection_delete", connection_id=ident)
+    assert call("connections_list")["connections"] == before
+    print("live create/list/update/delete without a restart or approval OK")
+
+
+def http_test(strict=False, scoped=False):
     print("HTTP", "stateless" if strict else "compatible")
     flags = ["--stateless"] if strict else []
+    if scoped:
+        flags.append("--allow-adhoc")
     with subprocess.Popen([BIN, "mcp", "--port", "0", *flags], stderr=subprocess.PIPE, text=True,env={**os.environ,"CONCH_MCP_TOKEN":TOKEN}) as child:
         try:
             # Only contact the server after our own process has bound its port.
@@ -142,7 +176,13 @@ def http_test(strict=False):
                 h = {"MCP-Protocol-Version":LATEST, "Mcp-Method":method}
                 if method == "tools/call":
                     h["Mcp-Name"]="ssh_sessions_list"
-                assert not http_exchange(port,method,h,strict=strict)
+                assert not http_exchange(port,method,h,strict=strict,full=not scoped)
+            if scoped:
+                return
+            http_exchange(port,"tools/list",{"Authorization":None})
+            http_exchange(port,"tools/list",{"Authorization":"bearer "+TOKEN,
+                         "MCP-Protocol-Version":LATEST, "Mcp-Method":"tools/list"})
+            workspace_roundtrip(port)
             http_exchange(port,"tools/list",{"Authorization":"Bearer invalid"})
             http_exchange(port,"tools/list",{"Origin":"https://invalid.example"})
             if strict:
@@ -176,6 +216,7 @@ def main():
     stdio(True)
     stdio(False)
     http_test()
+    http_test(scoped=True)
     stdio(True, strict=True)
     http_test(strict=True)
     reject_legacy_stdio()

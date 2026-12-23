@@ -35,6 +35,30 @@ struct Record {
     grant: Grant,
     binding: [u8; 32],
     token: String,
+    // Older records are scoped. Never expand them during automatic restore.
+    #[serde(default)]
+    token_only: bool,
+}
+
+impl Record {
+    fn access(&self) -> Result<Access> {
+        let token = Zeroizing::new(self.token.clone());
+        if self.token_only {
+            ensure!(
+                self.protocol == Protocol::Mcp && self.grant.minutes == 0,
+                "invalid HTTP grant"
+            );
+            Access::authenticated(self.grant.client.clone(), 0, token, true)
+        } else {
+            Access::persistent(self.grant.clone(), token)
+        }
+    }
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.token);
+    }
 }
 
 // A second window can revoke a grant while its first listener is still up.
@@ -116,6 +140,43 @@ impl DesktopGrants {
         Ok(())
     }
 
+    /// Desktop MCP always uses an HTTP bearer, even for temporary grants.
+    pub fn start_mcp(
+        &self,
+        mode: McpMode,
+        client: String,
+        minutes: u64,
+        activity: Activity,
+    ) -> Result<Arc<McpBridge>> {
+        ensure!(self.protocol == Protocol::Mcp, "MCP listener required");
+        ensure!(self.marker()?.is_none(), "已有长期授权，请恢复或撤销");
+        if minutes != 0 {
+            return McpBridge::authenticated_http(
+                mode,
+                client,
+                minutes,
+                new_token(),
+                Some(activity),
+            );
+        }
+        self.issue(
+            Record {
+                protocol: self.protocol,
+                mode,
+                grant: Grant {
+                    client,
+                    minutes,
+                    ..Default::default()
+                },
+                token: new_token(),
+                binding: [0; 32],
+                token_only: true,
+            },
+            activity,
+            None,
+        )
+    }
+
     pub fn create(
         &self,
         mode: McpMode,
@@ -127,31 +188,49 @@ impl DesktopGrants {
             self.protocol != Protocol::Acp || !grant.manage,
             "ACP 不允许管理连接"
         );
-        let mut record = Record {
-            protocol: self.protocol,
-            mode,
-            grant,
-            token: new_token(),
-            binding: [0; 32],
-        };
-        let mut access =
-            Access::persistent(record.grant.clone(), Zeroizing::new(record.token.clone()))?;
+        self.issue(
+            Record {
+                protocol: self.protocol,
+                mode,
+                grant,
+                token: new_token(),
+                binding: [0; 32],
+                token_only: false,
+            },
+            activity,
+            None,
+        )
+    }
+
+    fn issue(
+        &self,
+        mut record: Record,
+        activity: Activity,
+        previous: Option<&str>,
+    ) -> Result<Arc<McpBridge>> {
+        let mode = record.mode;
+        let mut access = record.access()?;
         record.grant = access.grant.clone();
         record.binding = access.binding()?;
         let bytes = Zeroizing::new(serde_json::to_vec(&record)?);
-        zeroize::Zeroize::zeroize(&mut record.token);
         let mut slots = Staging::new(self.vault.as_ref());
         let slot = slots
             .store(&bytes)
             .context("无法保存长期授权，请解锁系统凭据库，或使用临时授权")?;
+        if let Some(old) = previous {
+            ensure!(self.marker()?.is_some_and(|m| m.slot == old), "授权已撤销");
+        }
         self.publish(
             &Marker {
                 slot: slot.clone(),
                 resume: true,
             },
-            true,
+            previous.is_none(),
         )?;
         slots.committed();
+        if let Some(old) = previous {
+            let _ = self.vault.erase(old);
+        }
         access.registration = Some(Registration {
             path: self.path.clone(),
             slot,
@@ -165,22 +244,37 @@ impl DesktopGrants {
     }
 
     pub fn restore(&self, activity: Activity) -> Result<(McpMode, Arc<McpBridge>)> {
+        self.resume(activity, false)
+    }
+
+    pub fn resume(
+        &self,
+        activity: Activity,
+        manual_mcp: bool,
+    ) -> Result<(McpMode, Arc<McpBridge>)> {
         let marker = self.marker()?.context("未找到长期授权")?;
         let data = self
             .vault
             .get(&marker.slot)
             .context("无法读取长期授权，请解锁系统凭据库后重试")?;
-        let record: Record =
+        let mut record: Record =
             serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("长期授权记录无效"))?;
-        let token = Zeroizing::new(record.token);
         ensure!(record.protocol == self.protocol, "授权协议不匹配");
         ensure!(
             self.protocol != Protocol::Acp || !record.grant.manage,
             "ACP 不允许管理连接"
         );
+        if self.protocol == Protocol::Mcp && !record.token_only && manual_mcp {
+            record.token_only = true;
+            return Ok((
+                record.mode,
+                self.issue(record, activity, Some(&marker.slot))?,
+            ));
+        }
         // Compare to the original targets and jump chain, never silently
         // re-authorize a new host just because its ID or name was reused.
-        let mut access = Access::persistent(record.grant, token)
+        let mut access = record
+            .access()
             .context("连接已更改或不可用，请检查后重新授权")?;
         ensure!(
             access.binding()? == record.binding,
@@ -332,6 +426,74 @@ mod tests {
             s.forget()?;
         }
         assert!(vault.0.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn bearer_desktop_keeps_all_tools_across_restart_and_pause() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = DesktopGrants {
+            protocol: Protocol::Mcp,
+            path: dir.path().join("http.json"),
+            vault: Arc::new(TestVault::default()),
+        };
+        let start = |minutes| {
+            store.start_mcp(
+                McpMode::Compatible,
+                "demo".into(),
+                minutes,
+                Activity::default(),
+            )
+        };
+        let temporary = start(15)?;
+        assert!(temporary.token_only());
+        assert!(store.auto_start()?.is_none());
+        temporary.revoke();
+        let bridge = start(0)?;
+        let credential = Zeroizing::new(format!("Bearer {}", bridge.desktop_token().unwrap()));
+        assert!(bridge.token_only());
+        assert_eq!(
+            bridge.catalog().len(),
+            crate::mcp::RShellMcpServer::tool_catalog().len()
+        );
+        assert!(
+            bridge.grant().adhoc
+                && bridge.grant().manage
+                && bridge.grant().write
+                && bridge.grant().exec
+        );
+        assert!(!bridge.access.authentic("Bearer invalid"));
+        store.set_auto_start(false)?;
+        bridge.revoke();
+        assert!(!bridge.access.authentic(&credential));
+        let (_, resumed) = store.resume(Activity::default(), true)?;
+        assert!(resumed.access.authentic(&credential) && resumed.token_only());
+        store.set_auto_start(true)?;
+        let (_, restarted) = store.restore(Activity::default())?;
+        assert!(restarted.token_only() && restarted.access.authentic(&credential));
+        store.forget()?;
+        assert!(!restarted.access.authentic(&credential));
+        assert!(!resumed.active());
+        assert!(!start(0)?.access.authentic(&credential));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_mcp_expands_only_on_local_resume_and_keeps_the_token() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = DesktopGrants {
+            protocol: Protocol::Mcp,
+            path: dir.path().join("old.json"),
+            vault: Arc::new(TestVault::default()),
+        };
+        let old = store.create(McpMode::Compatible, persistent(), Activity::default())?;
+        let credential = Zeroizing::new(format!("Bearer {}", old.desktop_token().unwrap()));
+        let (_, automatic) = store.restore(Activity::default())?;
+        assert!(!automatic.token_only() && !automatic.access.tool("ssh_exec"));
+        let (_, upgraded) = store.resume(Activity::default(), true)?;
+        assert!(!old.active() && !automatic.active());
+        assert!(upgraded.token_only() && upgraded.access.authentic(&credential));
+        assert!(store.restore(Activity::default())?.1.token_only());
         Ok(())
     }
 

@@ -136,3 +136,8 @@
 - A pinned USB transport gets one more handshake on an early disconnect, using the same forward and device within the original timeout. Host-key decisions, login attempts and remote commands are not replayed by this recovery path.
 - A disposable relay reproduced initial enumeration errors and a dropped socket. It verified successful recovery, rejection of ambiguous devices and cleanup after a persistent disconnect. The release workspace passed 163 tests with 6 ignored.
 - Physical validation remains open. USB transaction timeouts and address assignment failures were observed below SSH; a local listener or a stored password alone is not proof of device login.
+
+## MCP HTTP bearer access
+
+- All three desktop switches start the same token-only MCP service. New connections and tools are available without restarting it or approving each action. Persistent tokens remain revocable. A scoped credential is upgraded only by a foreground resume. ACP and scoped CLI processes remain separate.
+- Isolated tests exercised valid and missing credentials, wrong tokens, origin rejection, live connection CRUD, saved and temporary loopback SSH sessions, command output and SFTP read/write/list. The SSH peer returned fixed test output, not a shell. Tests used temporary profiles and no personal secrets.

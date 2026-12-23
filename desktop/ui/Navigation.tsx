@@ -6,7 +6,7 @@ import { type Glyph, Icon } from "./Icon";
 import { center, colors as c, fill, focus, heading, input, row } from "./theme";
 import {
   address,
-  acp, acpWaiting, mcpBusy, service, showAgent, toggleMcp, waiting,
+  acp, acpWaiting, mcpBusy, service, showAgent, toggleMcp,
   change,
   collapsed,
   connect,
@@ -393,13 +393,13 @@ export function StatusBar() {
       <View testID="mcp-status" role="button" onPress={()=>showAgent("MCP")}
         style={{...row,gap:5,height:26,cursor:"pointer"}}>
         <Dot compact online={service().running}/>
-        <Text style={{fontSize:11,fontWeight:"600",color:waiting()?c().danger:service().running?c().good:c().text}}>
-          {waiting()?"MCP · "+waiting()+" 待审批":service().running?"MCP 已开启":"MCP 已关闭"}
+        <Text style={{fontSize:11,fontWeight:"600",color:service().running?c().good:c().text}}>
+          {service().running?"MCP 已开启":"MCP 已关闭"}
         </Text>
       </View>
       <View role="checkbox" testID="quick-mcp-toggle" accessibilityLabel="MCP 服务开关"
         accessibilityState={{checked:service().running,busy:mcpBusy()}}
-        tooltip={<Hint text={service().running?"停止 MCP":"启动 MCP"}/>}
+        tooltip={<Hint text={service().running?"停止 MCP":"启动 MCP · 令牌可用全部工具"}/>}
         onPress={toggleMcp} style={{...center,width:35,height:27,cursor:"pointer",opacity:mcpBusy()?0.55:1}}>
         <View style={{width:32,height:18,padding:2,borderRadius:9,backgroundColor:service().running?c().brand:c().quiet}}>
           <View style={{width:14,height:14,borderRadius:7,backgroundColor:"#FFFFFF",

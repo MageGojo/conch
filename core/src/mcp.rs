@@ -184,13 +184,13 @@ impl McpBridge {
         {
             let connection = &connections::resolve(reference).map_err(|e| e.to_string())?;
             let mut saved = connection.clone();
-            if params.password.is_some() {
+            if params.password.as_deref().is_some_and(|v| !v.is_empty()) {
                 saved.password = params.password.clone();
             }
             if params.private_key_path.is_some() {
                 saved.private_key_path = params.private_key_path.clone();
             }
-            if params.passphrase.is_some() {
+            if params.passphrase.as_deref().is_some_and(|v| !v.is_empty()) {
                 saved.passphrase = params.passphrase.clone();
             }
             let config = connections::build_ssh_config(&saved, params.insecure)
@@ -863,9 +863,9 @@ impl RShellMcpServer {
     }
 
     #[tool(
-        description = "Create a saved SSH/ADB connection in Conch (shared workspace.json; GUI refreshes live). \
+        description = "Create a saved SSH/ADB connection in Conch (shared local workspace; GUI refreshes live). \
                        Prefer this over editing files. Device presets: platform=ios|iphone (jailbreak OpenSSH → \
-                       tags platform:ios, defaults root/alpine/22, folder iOS); platform=android (dropbear/OpenSSH, \
+                       tags platform:ios, default port 22, folder iOS); platform=android (dropbear/OpenSSH, \
                        folder Android); platform=adb (protocol ADB, port 5555). Optional elevate=su|sudo for \
                        iOS mobile→root. Only host is strictly required when a platform preset is set."
     )]
@@ -915,7 +915,7 @@ impl RShellMcpServer {
     }
 
     #[tool(
-        description = "Open a granted connection by ID or unique name. Host-key checks are required."
+        description = "Open a saved connection by ID or unique name, or a permitted temporary host. Host-key verification is required."
     )]
     async fn ssh_session_open(
         &self,
@@ -924,7 +924,7 @@ impl RShellMcpServer {
         self.forward("ssh_session_open", json!(params)).await
     }
     #[tool(
-        description = "Execute after single-use local approval; never automatically replay an unknown outcome."
+        description = "Execute on an open SSH session; never automatically replay an unknown outcome."
     )]
     async fn ssh_exec(&self, Parameters(params): Parameters<SessionExecParams>) -> CallToolResult {
         self.forward("ssh_exec", json!(params)).await
@@ -936,9 +936,7 @@ impl RShellMcpServer {
     ) -> CallToolResult {
         self.forward("ssh_read_file", json!(params)).await
     }
-    #[tool(
-        description = "Create or replace a file under the granted directory after local approval."
-    )]
+    #[tool(description = "Create or replace a file under the authorized remote directory.")]
     async fn ssh_write_file(
         &self,
         Parameters(params): Parameters<SessionWriteFileParams>,
@@ -1012,13 +1010,20 @@ async fn authenticate_http(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    if !req
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| bridge.access.authentic(v))
-    {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let valid = {
+        let mut values = req
+            .headers()
+            .get_all(axum::http::header::AUTHORIZATION)
+            .iter();
+        let value = values.next().and_then(|v| v.to_str().ok());
+        values.next().is_none() && value.is_some_and(|v| bridge.access.authentic_http(v))
+    };
+    if !valid {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response();
     }
     next.run(req).await
 }
@@ -1097,6 +1102,10 @@ pub async fn serve_mcp(
 pub async fn start_mcp_stdio(bridge: Arc<McpBridge>) -> anyhow::Result<()> {
     use rmcp::{ServiceExt, transport::stdio};
 
+    anyhow::ensure!(
+        !bridge.access.token_only,
+        "HTTP bearer authorization required"
+    );
     let server = RShellMcpServer::new(bridge.clone());
     let running = server.serve(stdio()).await?;
     tokio::select! {

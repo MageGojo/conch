@@ -260,7 +260,10 @@ impl Preview {
                 "audit"=>json!([{"id":8,"time":1800000000,"tool":"ssh_sessions_list","client":"archive","target":"hash","status":"ok"}]),
                 op=>{
                     let mut saved=mcp_saved.lock().unwrap();
-                    if op=="start"{*running=true;*saved=*saved||c.data()["grant"]["minutes"]==0;}
+                    if op=="start"{
+                        assert!(c.data()["grant"]["targets"].is_null());
+                        *running=true;*saved=*saved||c.data()["grant"]["minutes"]==0;
+                    }
                     if op=="stop"||op=="revoke"{*running=false;}
                     if op=="revoke"{*saved=false;}
                     json!({"running":*running,"saved":*saved,"url":"test","revision":if *available{1}else{2},"tools":r_shell_core::mcp::RShellMcpServer::tool_catalog()})
@@ -676,6 +679,8 @@ fn desktop_grants_default_to_persistent_and_revoke_requires_confirmation() {
     app.wait_node("mcp-duration-0");
     app.press("toggle-mcp");
     app.wait_node("mcp-revoke");
+    app.wait_node("copy-token");
+    app.wait_node("copy-mcp-header");
     app.press("mcp-revoke");
     app.wait("确认撤销并停用");
     app.press("mcp-revoke");
@@ -1437,8 +1442,12 @@ fn picker_cross_entry_is_scoped_and_does_not_require_sidebar() {
     app.press("pick-phone");
     app.wait("Phone · 监控");
     app.press("nav-MCP");
-    app.wait_node("choose-mcp");
-    app.press("choose-mcp");
+    app.wait("令牌验证 · 全部工具");
+    assert!(app.nodes("choose-mcp").is_empty());
+    assert!(app.nodes("grant-target").is_empty());
+    app.press("tab-acp");
+    app.wait_node("choose-acp");
+    app.press("choose-acp");
     app.wait_node("pick-test");
     app.press("pick-test");
     app.wait("当前：dev@sample:22");

@@ -83,11 +83,11 @@ SFTP and Git run on demand over SSH. The temporary FTP bridge requires a non-roo
 
 ## Connect an external AI client
 
-Conch exposes tools to a client you choose. It does not start a model. **Selecting a connection is not authorization.** MCP and ACP have separate permissions and credentials.
+Conch exposes tools to an external client. It does not start a model. MCP and ACP use separate credentials and access rules.
 
-**Desktop:** Select the allowed connections, choose **Persistent** (长期) and start each service once. Configure the client with the MCP HTTP token or ACP adapter settings. Conch restores the same grant at launch. Pause keeps the credential, while **Revoke** invalidates it. For temporary access choose 15, 30 or 60 minutes. Existing temporary credentials cannot be recovered after the old process exits.
+**Desktop MCP:** Start MCP and copy the token to your trusted local client. Set `Authorization: Bearer <token>` on each HTTP request. A valid token grants all tools and all current and future connections, including command execution, file writes and connection management. There are no per-action approvals. Persistent tokens survive restarts. Pause keeps the token; Revoke invalidates it. Temporary tokens last 15, 30 or 60 minutes and cannot be recovered after exit.
 
-- **MCP:** For a local client that launches a stdio server, use the example below. It grants access to the saved `dev` profile for 30 minutes without enabling command execution or writes. For Streamable HTTP, configure a separate `CONCH_MCP_TOKEN` through your secret manager. The default endpoint is `http://127.0.0.1:9123/mcp`.
+- **CLI:** HTTP uses `CONCH_MCP_TOKEN` at `http://127.0.0.1:9123/mcp` by default. Without scope flags, the token grants the full tool set. Explicit scope flags and stdio retain restricted access. The example below grants only inspection of the saved `dev` profile for 30 minutes.
 - **ACP:** In the desktop ACP tab, select and authorize a connection, start ACP and copy the adapter configuration into the trusted client. It launches `r-shell acp --stdio` or the packaged adapter. Keep this configuration private. Try `/connections`, then `/open <id>` and `/stats <session_id>`.
 
 ```json
@@ -101,7 +101,7 @@ Conch exposes tools to a client you choose. It does not start a model. **Selecti
 }
 ```
 
-[Review permissions and activity](desktop/README.md#external-clients) before enabling file access, commands or connection management.
+[Token setup, access scope and activity logs](desktop/README.md#external-clients)
 
 ## Local data and upgrades
 

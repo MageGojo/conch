@@ -703,7 +703,7 @@ export function showAgent(tab:"MCP"|"ACP"){
   else if(tab==="MCP")manage("");
   else manageAcp("");
 }
-export const mcpBusy=signal(false), waiting=signal(0);
+export const mcpBusy=signal(false);
 type ServiceAction = "" | "restore" | "start" | "stop" | "revoke" | "auto" | "approve" | "deny";
 export const acp=signal<Service>({running:false,url:"stdio",tools:[]});
 export const acpGrant=signal<Grant>(emptyGrant(true));
@@ -712,7 +712,6 @@ export const acpWaiting=signal(0);
 
 function updateMcp(next:Service){
   service.set(next);
-  waiting.set(next.pending?.length||0);
 }
 function control(inbound:boolean,op:ServiceAction,request:string){
   const kind=inbound?"acp":"mcp", pending=inbound?acpBusy:mcpBusy;
@@ -723,7 +722,7 @@ function control(inbound:boolean,op:ServiceAction,request:string){
       const next=await call<Service>(kind,{
         action:op, request, enabled:!state().autoStart,
         ...(!inbound?{mode:preferences().mcpMode}:{}),
-        ...(op==="start"&&!state().saved?{grant:draft()}:{}),
+        ...(op==="start"&&!state().saved?{grant:inbound?draft():{client:draft().client.trim().replace(/\s+/g,"-")||"local",minutes:draft().minutes}}:{}),
       });
       if(inbound){acp.set(next);acpWaiting.set(next.pending?.length||0);}
       else updateMcp(next);
@@ -762,8 +761,7 @@ async function pollMcp(){
     const next=await call<Service>("mcp",{action:visible?"":"pulse"});
     if(old!==service()||busy.has("mcp"))return;
     if(!next.running){updateMcp(visible?next:{...old,running:false,pending:[],grant:undefined});return;}
-    if(!visible){waiting.set(next.waiting||0);return;}
-    if(next.revision!==old.revision || JSON.stringify(next.pending)!==JSON.stringify(old.pending))updateMcp(next);
+    if(visible && next.revision!==old.revision)updateMcp(next);
   }catch{/* The next status refresh will retry. */}
   finally{reading=false;}
 }
