@@ -182,6 +182,10 @@ pub async fn local_stats_stream(interval_ms: u32, sink: StreamSink<StatsFrame>) 
 }
 
 /// 采一帧:确保会话 → 抓快照 → 解析 → 与上帧差分。返回(指标, 本次快照, 采样时刻)。
+///
+/// 若会话在 map 里已僵死(常见于远端 `xy-portmux` 重启后仍缓存 Handle),
+/// `ensure_session` 会先丢掉再开;若 `is_closed` 尚未跟上、仍报
+/// `Channel send error`,再强制 `reopen_session` 重试一次。
 async fn collect(
     mgr: &'static r_shell_core::native_backend::NativeConnectionManager,
     connection_id: &str,
@@ -189,6 +193,22 @@ async fn collect(
     last_at: Instant,
 ) -> Result<(SystemStatsDto, StatsSnapshot, Instant), String> {
     super::ensure_session(connection_id).await?;
+    match fetch_diff(mgr, connection_id, previous, last_at).await {
+        Ok(v) => Ok(v),
+        Err(e) if r_shell_core::native_backend::is_transport_dead_error(&e) => {
+            super::reopen_session(connection_id).await?;
+            fetch_diff(mgr, connection_id, previous, last_at).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn fetch_diff(
+    mgr: &'static r_shell_core::native_backend::NativeConnectionManager,
+    connection_id: &str,
+    previous: Option<&StatsSnapshot>,
+    last_at: Instant,
+) -> Result<(SystemStatsDto, StatsSnapshot, Instant), String> {
     let snapshot = mgr
         .fetch_system_snapshot(connection_id)
         .await

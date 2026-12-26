@@ -693,6 +693,29 @@ impl NativeConnectionManager {
         self.connections.read().await.contains_key(connection_id)
     }
 
+    /// True if the session is still usable (SSH handle not closed).
+    ///
+    /// [`Self::has_connection`] only checks the registry; after `xy-portmux`
+    /// / NAT / keepalive death the entry can remain while russh's sender is
+    /// already closed — opening a channel then returns `Channel send error`.
+    pub async fn is_connection_alive(&self, connection_id: &str) -> bool {
+        let backend = {
+            let connections = self.connections.read().await;
+            match connections.get(connection_id) {
+                Some(b) => b.clone(),
+                None => return false,
+            }
+        };
+        // Don't wait forever if an exec holds the lock (same discipline as reconnect).
+        match tokio::time::timeout(Duration::from_secs(2), backend.read()).await {
+            Ok(guard) => match &*guard {
+                Backend::Ssh(c) => c.is_connected() && !c.is_closed(),
+                Backend::Adb(_) => true,
+            },
+            Err(_) => true, // unknown; prefer reuse over false-positive drop
+        }
+    }
+
     /// IDs of all currently open live sessions.
     pub async fn list_connection_ids(&self) -> Vec<String> {
         self.connections.read().await.keys().cloned().collect()
@@ -953,9 +976,36 @@ impl RemoteFileKind {
     }
 }
 
+/// Transport / session-gone errors that mean the cached SSH handle must be
+/// dropped and a fresh session opened (GUI monitor "Channel send error").
+pub fn is_transport_dead_error(message: &str) -> bool {
+    let s = message.to_ascii_lowercase();
+    s.contains("channel send error")
+        || s.contains("keepalive timeout")
+        || s.contains("inactivity timeout")
+        || s.contains("connection reset")
+        || s.contains("broken pipe")
+        || s.contains("not connected")
+        || s.contains("connection refused")
+        || s.contains("network is unreachable")
+        || s.contains("connection timed out")
+        || s.contains("host is down")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_dead_detects_channel_send_error() {
+        assert!(is_transport_dead_error("Channel send error"));
+        assert!(is_transport_dead_error("error: Channel send error"));
+        assert!(is_transport_dead_error("Connection reset by peer"));
+        assert!(!is_transport_dead_error(
+            "Command failed with code: Some(1)"
+        ));
+        assert!(!is_transport_dead_error("Authentication failed"));
+    }
 
     #[test]
     fn parses_ls_output_with_spaces() {

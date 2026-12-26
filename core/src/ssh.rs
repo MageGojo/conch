@@ -123,6 +123,16 @@ impl SshClient {
             .is_some_and(|session| !session.is_closed())
     }
 
+    /// True when the russh session task has exited (sender closed). After a
+    /// remote mux/NAT drop the `Handle` can linger in our map while
+    /// [`Self::is_closed`] is already true — callers must drop and reopen.
+    pub fn is_closed(&self) -> bool {
+        match &self.session {
+            Some(session) => session.is_closed(),
+            None => true,
+        }
+    }
+
     /// Create a persistent PTY shell session (like ttyd)
     /// This enables interactive commands like vim, less, more, top, etc.
     pub async fn create_pty_session(&self, cols: u32, rows: u32) -> Result<PtySession> {

@@ -23,11 +23,32 @@ pub(crate) fn manager() -> &'static NativeConnectionManager {
 /// Ensure a saved connection has a live SSH session (idempotent: reuse if
 /// already connected). Credentials are read from the local `workspace.json` and
 /// used only here on the Rust side — never returned to Dart.
+///
+/// Stale handles (russh sender closed after mux/NAT drop) are dropped and
+/// reopened so monitor / SFTP / block-term don't loop on `Channel send error`.
 pub(crate) async fn ensure_session(connection_id: &str) -> Result<(), String> {
     let mgr = manager();
     if mgr.has_connection(connection_id).await {
-        return Ok(());
+        if mgr.is_connection_alive(connection_id).await {
+            return Ok(());
+        }
+        eprintln!(
+            "[ssh] dropping dead session '{connection_id}' (Channel send / closed handle)"
+        );
+        let _ = mgr.close_connection(connection_id).await;
     }
+    open_session(connection_id).await
+}
+
+/// Force-close any cached session and open a fresh one (one-shot heal after
+/// `Channel send error` when `is_closed` lagged behind the failed send).
+pub(crate) async fn reopen_session(connection_id: &str) -> Result<(), String> {
+    let _ = manager().close_connection(connection_id).await;
+    open_session(connection_id).await
+}
+
+async fn open_session(connection_id: &str) -> Result<(), String> {
+    let mgr = manager();
     let connection = r_shell_core::connections::find(connection_id).map_err(|e| e.to_string())?;
 
     // ADB devices are reached by host:port over the local `adb` daemon; SSH uses
