@@ -49,7 +49,7 @@ impl Controller {
             .await
             .with_context(|| format!("本机服务端口 {port} 不可用"))?;
         let activity = self.activity.clone();
-        let manual = text(data, "action") == "start";
+        let manual = matches!(text(data, "action"), "start" | "launchAtLogin");
         let (mode, bridge) = if restoring {
             tokio::task::spawn_blocking(move || {
                 let restored = store.resume(activity, manual && !inbound)?;
@@ -171,25 +171,66 @@ impl Desktop {
                 "start" | "restore" if slot.is_none() => {
                     let saved = store.auto_start()?;
                     if action == "start" || saved == Some(true) {
+                        let is_new_persistent = saved.is_none()
+                            && data
+                                .get("grant")
+                                .and_then(|g| g.get("minutes"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0)
+                                == 0;
                         *slot = Some(
                             controller
                                 .launch(protocol, data, store, saved.is_some())
                                 .await?,
                         );
+                        if saved == Some(true) || is_new_persistent {
+                            crate::autostart::ensure_enabled();
+                        }
                     }
                 }
                 "stop" => {
+                    // Pausing the listener in the current session keeps the permanent
+                    // token and its boot/startup auto-restore intact until explicitly toggled or revoked.
                     Controller::shutdown(&mut slot).await;
-                    if store.auto_start()?.is_some() {
-                        store.set_auto_start(false)?;
-                    }
                 }
                 "revoke" => {
                     Controller::shutdown(&mut slot).await;
                     tokio::task::spawn_blocking(move || store.forget()).await??;
                 }
                 "auto" => {
-                    store.set_auto_start(data["enabled"].as_bool().context("缺少启动选项")?)?
+                    let enabled = data["enabled"].as_bool().context("缺少启动选项")?;
+                    store.set_auto_start(enabled)?;
+                    if enabled {
+                        crate::autostart::ensure_enabled();
+                    }
+                }
+                "launchAtLogin" => {
+                    let enabled = data["enabled"].as_bool().context("缺少开机自启动选项")?;
+                    crate::autostart::set_enabled(enabled)?;
+                    if enabled {
+                        if store.auto_start()?.is_some() {
+                            store.set_auto_start(true)?;
+                            if slot.is_none() {
+                                *slot = Some(
+                                    controller
+                                        .launch(protocol, data, store, true)
+                                        .await?,
+                                );
+                            }
+                        } else if !inbound && slot.is_none() {
+                            // Mint a permanent MCP token immediately so boot auto-start works out of the box.
+                            let mint_req = json!({
+                                "action": "start",
+                                "mode": data.get("mode").cloned().unwrap_or_else(|| json!("compatible")),
+                                "grant": { "client": "local", "minutes": 0 }
+                            });
+                            *slot = Some(
+                                controller
+                                    .launch(protocol, &mint_req, store, false)
+                                    .await?,
+                            );
+                        }
+                    }
                 }
                 "approve" | "deny" => slot
                     .as_ref()
@@ -206,9 +247,13 @@ impl Desktop {
         }
         let active = slot.as_ref();
         if action == "copyToken" || (action == "config" && inbound) {
-            let token = active
-                .and_then(|s| s.bridge.desktop_token())
-                .context("请先启动服务")?;
+            let token = match active.and_then(|s| s.bridge.desktop_token().map(str::to_owned)) {
+                Some(live) => live,
+                None => DesktopGrants::system(protocol)?
+                    .saved_token()?
+                    .map(|z| z.as_str().to_owned())
+                    .context("请先启动服务以生成永久令牌")?,
+            };
             if action == "config" {
                 return Ok(
                     json!({"command":std::env::current_exe()?,"args":["--acp-stdio"],"env":{"CONCH_ACP_TOKEN":token}}),
@@ -223,7 +268,8 @@ impl Desktop {
                 Some(false)
             });
         Ok(json!({
-            "running":active.is_some(),"saved":saved.is_some(),"autoStart":saved.unwrap_or(false),"warning":warning,
+            "running":active.is_some(),"saved":saved.is_some(),"autoStart":saved.unwrap_or(false),
+            "launchAtLogin":crate::autostart::is_enabled(),"warning":warning,
             "revision":activity.revision(),
             "uptime":active.map(|s|s.since.elapsed().as_secs()),
             "mode":active.map_or(mode(data)?,|s|s.mode),

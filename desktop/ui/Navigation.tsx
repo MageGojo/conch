@@ -321,9 +321,9 @@ export function ConnectionSearch(p: { value: string; change: (value: string) => 
         }}
         onChange={({ value }) => p.change(value)}
       />
-      {p.value
-        ? <Button id="clear-search" text="清空搜索" icon="close" compact iconOnly click={() => p.change("")} />
-        : null}
+      <If when={!!p.value}>
+        <Button id="clear-search" text="清空搜索" icon="close" compact iconOnly click={() => p.change("")} />
+      </If>
     </View>
   );
 }
@@ -353,16 +353,14 @@ export function Sidebar() {
       <Scroll smoothWheel testID="connection-tree" style={fill} contentStyle={{ paddingVertical: 7 }}>
         <Each of={[page()]} key={v=>v}>{()=><GroupList/>}</Each>
       </Scroll>
-      {!editor()
-        ? (
-          <View>
-            <Divider />
-            <View style={{ padding: 12 }}>
-              <Button wide text="添加连接" id="add" icon="plus" kind="primary" click={() => edit()} />
-            </View>
+      <If when={!editor()}>
+        <View>
+          <Divider />
+          <View style={{ padding: 12 }}>
+            <Button wide text="添加连接" id="add" icon="plus" kind="primary" click={() => edit()} />
           </View>
-        )
-        : null}
+        </View>
+      </If>
     </View>
   );
 }

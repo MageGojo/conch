@@ -165,10 +165,13 @@ export function Workbench(){
         <Button compact iconOnly id="toggle-remote-files" text={folded()?"展开下栏":"收起下栏"}
           icon={folded()?"up":"down"} click={()=>folded.set(!folded())}/>
       </View>
-      {!folded()?<View style={{height:panel(),overflow:"hidden",backgroundColor:c().surface}}>
-        {dock()==="files"?<Each of={[selected()]} key={id=>id}>{id=><DirectoryDock id={id()}/>}</Each>
-          :<CommandShelf fill={fillCommand}/>}
-      </View>:null}
+      <If when={!folded()}>
+        <View style={{height:panel(),overflow:"hidden",backgroundColor:c().surface}}>
+          <If when={dock()==="files"} else={<CommandShelf fill={fillCommand}/>}>
+            <Each of={[selected()]} key={id=>id}>{id=><DirectoryDock id={id()}/>}</Each>
+          </If>
+        </View>
+      </If>
     </View>
   </View>;
 }

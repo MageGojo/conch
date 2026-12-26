@@ -34,8 +34,8 @@ function ImportProfiles(){
   return <View style={{...card(),padding:18,gap:10}}>
     <Text style={heading()}>导入 OpenSSH 连接</Text>
     <Text style={label()}>仅读取静态 Host 配置，不执行脚本。重名时取消整批导入，不覆盖原连接。</Text>
-    <Field value={path()} hint="配置文件完整路径" change={v=>{path.set(v);preview.set(null);}}/>
-    {preview()?<Text style={label()}>{preview()!.names.join("、")}</Text>:null}
+    <Field id="import-ssh-path" value={path()} hint="配置文件完整路径" change={v=>{path.set(v);preview.set(null);}}/>
+    <If when={!!preview()}><Text style={label()}>{preview()?.names.join("、") || ""}</Text></If>
     <Button kind="accent" text={preview()?"确认导入 "+preview()!.count+" 个连接":"预览连接"} click={submit}/>
   </View>;
 }
@@ -90,12 +90,18 @@ export function Settings() {
           <Button compact text="ACP 服务" click={()=>showAgent("ACP")}/>
         </View>
         <Divider/>
+        <View style={{...row,gap:10}}>
+          <Text style={{...label(),...fill}}>开机自启动 · 登录系统后自动启动 Conch 并恢复永久令牌（不撤销永久有效）</Text>
+          <Button id="settings-launch-login" compact text={service().launchAtLogin?"已开启":"已关闭"}
+            kind={service().launchAtLogin?"accent":"plain"} click={()=>manage("launchAtLogin")}/>
+        </View>
+        <Divider/>
         {(["MCP","ACP"] as const).map(kind=>{
           const state=kind==="ACP"?acp:service;
           return <View style={{...row,gap:10}}>
-            <Text style={{...label(),...fill}}>{kind+" · "+(state().saved?"启动时恢复长期授权":"首次授权后可自动恢复")}</Text>
-            {state().saved?<Button compact text={state().autoStart?"已开启":"已关闭"} kind={state().autoStart?"accent":"plain"}
-              click={()=>kind==="ACP"?manageAcp("auto"):manage("auto")}/>:null}
+            <Text style={{...label(),...fill}}>{kind+" · "+(state().saved?"永久令牌已保存（不撤销永久有效）":"首次授权后永久有效并自动恢复")}</Text>
+            <If when={!!state().saved}><Button compact text={state().autoStart?"已开启":"已关闭"} kind={state().autoStart?"accent":"plain"}
+              click={()=>kind==="ACP"?manageAcp("auto"):manage("auto")}/></If>
             <Button compact text={kind==="MCP"?"管理令牌":"管理授权"} click={()=>showAgent(kind)}/>
           </View>;
         })}

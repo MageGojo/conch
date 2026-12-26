@@ -80,10 +80,11 @@ export function Button(p: ButtonProps) {
 }
 
 export function Field(
-  p: { hint: string; value: string; change: (v: string) => void; masked?: boolean; submit?: () => void },
+  p: { id?: string; hint: string; value: string; change: (v: string) => void; masked?: boolean; submit?: () => void },
 ) {
   return (
     <Input
+      testID={p.id}
       style={input()}
       focusStyle={focus()}
       placeholder={p.hint}

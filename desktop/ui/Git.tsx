@@ -44,10 +44,10 @@ export function GitPanel(p: {id:string}) {
         <Text style={label()}>{machine(id)?address(machine(id)!)+" · 使用此连接的 SSH 认证":""}</Text>
         <Divider/>
         <Text style={label()}>远端仓库路径</Text>
-        <Field value={remote()} hint="如 team/project.git 或 /srv/git/project.git" change={v=>update(x=>remote.set(x),v)}/>
+        <Field id="git-remote" value={remote()} hint="如 team/project.git 或 /srv/git/project.git" change={v=>update(x=>remote.set(x),v)}/>
         <Text style={label()}>本机工作目录</Text>
         <View style={{...row,gap:8}}>
-          <View style={fill}><Field value={local()} hint="绝对路径，克隆时指定新目录" change={v=>update(x=>local.set(x),v)}/></View>
+          <View style={fill}><Field id="git-local" value={local()} hint="绝对路径，克隆时指定新目录" change={v=>update(x=>local.set(x),v)}/></View>
           <Button id="git-folder" text="选目录" compact icon="folder" click={async()=>{
             try {
               const path=await call<string|null>("pickLocal",{kind:"folder"});
@@ -56,7 +56,7 @@ export function GitPanel(p: {id:string}) {
           }}/>
         </View>
         <Text style={label()}>远端分支</Text>
-        <Field value={branch()} hint="main" change={v=>update(x=>branch.set(x),v)}/>
+        <Field id="git-branch" value={branch()} hint="main" change={v=>update(x=>branch.set(x),v)}/>
         <View style={{...row,flexWrap:"wrap",gap:6}}>
           <Each of={Object.keys(actions) as Action[]} key={a=>a}>{a=>
             <Button id={"git-"+a()} text={actions[a()]} compact icon={a()==="push"?"upload":a()==="pull"?"download":"branch"}
@@ -64,19 +64,19 @@ export function GitPanel(p: {id:string}) {
           }</Each>
         </View>
         <Text style={label()}>推送只发送本地已提交的 HEAD，不强推。拉取仅允许快进。</Text>
-        {approval()?<View style={{gap:8}}>
+        <If when={!!approval()}><View style={{gap:8}}>
           <Text style={{...label(),color:c().danger}}>
-            {actions[JSON.parse(approval()).action as Action]+" · "+name(id)+" / "+remote()+" · "+(branch()||"—")+" ↔ "+local()}
+            {(approval()?actions[JSON.parse(approval()).action as Action]:"")+" · "+name(id)+" / "+remote()+" · "+(branch()||"—")+" ↔ "+local()}
           </Text>
           <View style={row}>
             <Button text="取消" click={()=>approval.set("")}/>
-            <Button id="confirm-git" text="确认执行" kind="primary" click={()=>run(JSON.parse(approval()).action)}/>
+            <Button id="confirm-git" text="确认执行" kind="primary" click={()=>{if(approval())run(JSON.parse(approval()).action);}}/>
           </View>
-        </View>:null}
+        </View></If>
       </View>
-      {busy()||result()?<View style={{...card(),padding:14}}>
+      <If when={!!(busy()||result())}><View style={{...card(),padding:14}}>
         <Text selectable style={{...mono,fontSize:13,color:failure()?c().danger:c().fg}}>{busy()?busy()+"…":result()}</Text>
-      </View>:null}
+      </View></If>
     </Scroll>
   );
 }

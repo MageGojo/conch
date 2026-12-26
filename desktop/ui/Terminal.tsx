@@ -260,31 +260,51 @@ export function Terminal() {
       </Scroll>
       <Button compact id="toggle-pty" icon="terminal" text={current().blocksMode()?"交互终端":"命令块"}
         click={()=>toggleMode(selected())}/>
-      {current().blocksMode()?<Button compact iconOnly id="clear-screen" text="清空命令块" icon="broom"
-        click={()=>current().blocks.set([])}/>:null}
+      <If when={current().blocksMode()}>
+        <Button compact iconOnly id="clear-screen" text="清空命令块" icon="broom"
+          click={()=>current().blocks.set([])}/>
+      </If>
     </View>
     <Divider/>
-    {current().blocksMode()?<View style={fill}>
-      {current().cwd()?<View style={{...row,paddingHorizontal:12,height:27,gap:6}}>
-        <Text numberOfLines={1} selectable style={{...mono,...fill,fontSize:12,color:c().text}}>{compactPath(current().cwd(),48)}</Text>
-        <Button text="复制路径" compact iconOnly icon="copy" click={()=>copy(current().cwd(),"完整路径")}/>
-      </View>:null}
-      <List ref={(node)=>results=node} testID="command-blocks" smoothWheel style={fill}
-        each={current().blocks()} keyExtractor={block=>String(block.id)} estimatedItemSize={102}
-        contentStyle={{padding:12,gap:10}}>
-        {block=><CommandBlock block={block()} fill={fillLine}/>}
-      </List>
-      <CommandBar submit={()=>submit()} focus={(fn)=>focus=fn}/>
-    </View>:current().pty()?<Each of={[{id:selected(),token:current().pty()}]} key={s=>s.id+":"+s.token}>
-      {s=><Interactive id={s().id}/>}
-    </Each>:<View style={{...fill,padding:14,gap:9}}>
-      <Text style={{...mono,color:current().openError()?c().danger:c().text,fontSize:preferences().font}}>
-        {current().openError() || "正在打开终端…"}
-      </Text>
-      {current().openError()?<View style={row}>
-        <Button id="retry-pty" text="重试终端" compact icon="reboot" click={()=>openPty(selected())}/>
-        <Button text="切换到命令块" compact click={()=>toggleMode(selected())}/>
-      </View>:null}
-    </View>}
+    <If
+      when={current().blocksMode()}
+      else={
+        <If
+          when={current().pty() > 0}
+          else={
+            <View style={{...fill,padding:14,gap:9}}>
+              <Text style={{...mono,color:current().openError()?c().danger:c().text,fontSize:preferences().font}}>
+                {current().openError() || "正在打开终端…"}
+              </Text>
+              <If when={!!current().openError()}>
+                <View style={row}>
+                  <Button id="retry-pty" text="重试终端" compact icon="reboot" click={()=>openPty(selected())}/>
+                  <Button text="切换到命令块" compact click={()=>toggleMode(selected())}/>
+                </View>
+              </If>
+            </View>
+          }
+        >
+          <Each of={[{id:selected(),token:current().pty()}]} key={s=>s.id+":"+s.token}>
+            {s=><Interactive id={s().id}/>}
+          </Each>
+        </If>
+      }
+    >
+      <View style={fill}>
+        <If when={!!current().cwd()}>
+          <View style={{...row,paddingHorizontal:12,height:27,gap:6}}>
+            <Text numberOfLines={1} selectable style={{...mono,...fill,fontSize:12,color:c().text}}>{compactPath(current().cwd(),48)}</Text>
+            <Button text="复制路径" compact iconOnly icon="copy" click={()=>copy(current().cwd(),"完整路径")}/>
+          </View>
+        </If>
+        <List ref={(node)=>results=node} testID="command-blocks" smoothWheel style={fill}
+          each={current().blocks()} keyExtractor={block=>String(block.id)} estimatedItemSize={102}
+          contentStyle={{padding:12,gap:10}}>
+          {block=><CommandBlock block={block()} fill={fillLine}/>}
+        </List>
+        <CommandBar submit={()=>submit()} focus={(fn)=>focus=fn}/>
+      </View>
+    </If>
   </View>;
 }

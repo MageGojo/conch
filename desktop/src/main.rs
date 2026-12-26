@@ -1,3 +1,4 @@
+mod autostart;
 mod bridge;
 mod ftp;
 mod imports;

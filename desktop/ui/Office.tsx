@@ -36,20 +36,27 @@ export function Office() {
     <View style={{...row,gap:10}}><Text style={{...heading(),flex:1}}>远程办公 · OpenSSH</Text>
       <Text style={{...label(),color:state().running?c().good:c().muted}}>{problem() || (state().running?"正在监听":"未启动")}</Text>
     </View>
-    {state().running?<View style={{gap:7}}>
-      <Text selectable style={label()}>{state().user+" @ "+state().address}</Text>
-      <Text selectable style={label()}>{"主机指纹  "+state().fingerprint}</Text>
-      <Text style={label()}>停止监听会拒绝新连接；已有的交互会话请单独退出。</Text>
-    </View>:<View style={{gap:8}}>
-      <Text style={label()}>用另一台电脑的公钥登录本机当前账户。默认仅本机；局域网或异地办公请填写本机 LAN / VPN 地址和端口。</Text>
-      <Field hint="本机地址:端口" value={address()} change={v=>{address.set(v);armed.set(false);}}/>
-      <Field hint="客户端 OpenSSH 公钥（.pub 文件中的一行）" value={key()} change={v=>{key.set(v);armed.set(false);}}/>
-      {armed()?<Text style={{...label(),color:c().danger}}>确认允许该公钥以你的本地账户访问终端和文件？仅本次运行有效。</Text>:null}
-    </View>}
+    <If
+      when={state().running}
+      else={
+        <View style={{gap:8}}>
+          <Text style={label()}>用另一台电脑的公钥登录本机当前账户。默认仅本机；局域网或异地办公请填写本机 LAN / VPN 地址和端口。</Text>
+          <Field id="office-address" hint="本机地址:端口" value={address()} change={v=>{address.set(v);armed.set(false);}}/>
+          <Field id="office-key" hint="客户端 OpenSSH 公钥（.pub 文件中的一行）" value={key()} change={v=>{key.set(v);armed.set(false);}}/>
+          <If when={armed()}><Text style={{...label(),color:c().danger}}>确认允许该公钥以你的本地账户访问终端和文件？仅本次运行有效。</Text></If>
+        </View>
+      }
+    >
+      <View style={{gap:7}}>
+        <Text selectable style={label()}>{(state().user || "")+" @ "+(state().address || "")}</Text>
+        <Text selectable style={label()}>{"主机指纹  "+(state().fingerprint || "")}</Text>
+        <Text style={label()}>停止监听会拒绝新连接；已有的交互会话请单独退出。</Text>
+      </View>
+    </If>
     <View style={row}>
       <Button id="office-toggle" text={state().running?"停止监听":armed()?"确认开放访问":"启动 OpenSSH"} icon={state().running?"stop":"play"}
         kind={state().running||armed()?"danger":"accent"} click={switchHost}/>
-      {armed()?<Button text="取消" click={()=>armed.set(false)}/>:null}
+      <If when={armed()}><Button text="取消" click={()=>armed.set(false)}/></If>
     </View>
   </View>;
 }

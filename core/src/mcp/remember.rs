@@ -117,6 +117,21 @@ impl DesktopGrants {
         Ok(self.marker()?.map(|m| m.resume))
     }
 
+    /// Read the persisted bearer token without replacing or starting the listener.
+    pub fn saved_token(&self) -> Result<Option<Zeroizing<String>>> {
+        let Some(marker) = self.marker()? else {
+            return Ok(None);
+        };
+        let data = self
+            .vault
+            .get(&marker.slot)
+            .context("无法读取长期授权，请解锁系统凭据库后重试")?;
+        let record: Record =
+            serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("长期授权记录无效"))?;
+        ensure!(record.protocol == self.protocol, "授权协议不匹配");
+        Ok(Some(Zeroizing::new(record.token.clone())))
+    }
+
     fn publish(&self, marker: &Marker, create: bool) -> Result<()> {
         let dir = self.path.parent().context("missing grant directory")?;
         storage::private_dir(dir)?;
@@ -466,12 +481,17 @@ mod tests {
         store.set_auto_start(false)?;
         bridge.revoke();
         assert!(!bridge.access.authentic(&credential));
+        assert_eq!(
+            format!("Bearer {}", store.saved_token()?.unwrap().as_str()),
+            credential.as_str()
+        );
         let (_, resumed) = store.resume(Activity::default(), true)?;
         assert!(resumed.access.authentic(&credential) && resumed.token_only());
         store.set_auto_start(true)?;
         let (_, restarted) = store.restore(Activity::default())?;
         assert!(restarted.token_only() && restarted.access.authentic(&credential));
         store.forget()?;
+        assert!(store.saved_token()?.is_none());
         assert!(!restarted.access.authentic(&credential));
         assert!(!resumed.active());
         assert!(!start(0)?.access.authentic(&credential));

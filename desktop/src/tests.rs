@@ -1772,3 +1772,140 @@ fn git_switch_and_ftp_editor_do_not_submit_unconfirmed_changes() {
     app.wait("Git 走 SSH");
     assert!(app.saved.try_recv().is_err());
 }
+
+#[test]
+fn every_input_retains_node_identity_and_focus_across_keystrokes() {
+    let app = Preview::new("dark", 1250.);
+    let type_chars = |test_id: &str, steps: &[&str]| {
+        app.wait_node(test_id);
+        let original = app.nodes(test_id)[0];
+        app.engine
+            .control()
+            .dispatch_event(original, EventKind::Focus, EventPayload::None);
+        app.settle();
+        for (idx, text) in steps.iter().enumerate() {
+            app.engine.control().dispatch_event(
+                original,
+                EventKind::ChangeText,
+                EventPayload::Text {
+                    text: (*text).to_owned(),
+                    count: (idx + 1) as u32,
+                },
+            );
+            app.settle();
+            let current = app.nodes(test_id);
+            assert_eq!(
+                current,
+                vec![original],
+                "input {test_id} was unmounted/recreated after typing {text:?}"
+            );
+        }
+    };
+
+    // 1. Dashboard search & Group dialog & Connection picker
+    type_chars("search", &["F", "Fi", "Fix", ""]);
+    app.press("add-group");
+    type_chars("group-name", &["D", "De", "Dev"]);
+    app.press("cancel-group");
+    app.wait_hidden("group-name");
+    app.press("graph-pick");
+    type_chars("picker-search", &["p", "ph", "pho"]);
+    app.press("picker-cancel");
+    app.wait_hidden("picker-search");
+
+    // 2. EditConnection: SSH password, publickey, FTP, ADB + verify persisted values on save
+    app.press("add");
+    for field in [
+        "edit-name",
+        "edit-folder",
+        "edit-host",
+        "edit-username",
+        "edit-password",
+        "edit-tags",
+        "edit-description",
+    ] {
+        type_chars(field, &["a", "ab", "abc"]);
+    }
+    type_chars("edit-port", &["2", "22", "2222"]);
+    app.press("save-edit");
+    let saved = app.saved.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(saved["name"], "abc");
+    assert_eq!(saved["host"], "abc");
+    assert_eq!(saved["port"], "2222");
+    assert_eq!(saved["username"], "abc");
+    assert_eq!(saved["password"], "abc");
+    assert_eq!(saved["description"], "abc");
+
+    app.press("add");
+    app.press("auth-publickey");
+    type_chars("edit-key", &["/", "/k", "/key"]);
+    type_chars("edit-passphrase", &["p", "pa", "pas"]);
+    app.press("protocol-FTP");
+    type_chars("edit-username", &["u", "us", "usr"]);
+    type_chars("edit-password", &["s", "se", "sec"]);
+    app.press("protocol-ADB");
+    type_chars("edit-address", &["1", "10", "10.0.0.1:5555"]);
+    type_chars("edit-code", &["9", "98", "987654"]);
+    app.press("cancel-edit");
+    app.wait_node("connection-grid");
+
+    // 3. Topology forwards
+    app.press("toggle-topology");
+    app.wait_node("graph-forward-test");
+    app.press("graph-forward-test");
+    type_chars("forward-local", &["8", "80", "8080"]);
+    type_chars("forward-dest", &["1", "12", "127.0.0.1"]);
+    type_chars("forward-port", &["3", "30", "3000"]);
+    app.press("toggle-topology");
+
+    // 4. Files & multiline file editor & Git panel & Sidebar search
+    app.press("files-test");
+    app.wait("document.txt");
+    type_chars("search", &["t", "te", "tes", ""]);
+    type_chars("files-dir", &["/", "/t", "/tmp"]);
+    type_chars("files-remote", &["/", "/d", "/document.txt"]);
+    type_chars("files-local", &["/", "/l", "/local.txt"]);
+    type_chars("files-dest", &["/", "/n", "/new.txt"]);
+    app.press("file-document.txt");
+    app.press("open-text");
+    app.wait("保存文本");
+    type_chars("file-text", &["h", "he", "hello world"]);
+    app.press("files-git");
+    type_chars("git-remote", &["t", "te", "team/repo.git"]);
+    type_chars("git-local", &["/", "/w", "/work/repo"]);
+    type_chars("git-branch", &["d", "de", "dev"]);
+
+    // 5. Services dialog (git repo & ftp password)
+    app.press("git-services");
+    type_chars("service-repo", &["r", "re", "repo.git"]);
+    app.press("service-ftp");
+    app.wait("fixture command: ftp");
+    app.press("service-check");
+    app.wait_node("service-install");
+    app.press("service-install");
+    app.press("service-confirm");
+    type_chars("ftp-password", &["p", "pw", "pwd1234567890"]);
+    app.press("service-close");
+    app.wait_hidden("service-panel");
+
+    // 6. Terminal: interactive pty-input, directory-path, and command-input
+    app.press("nav-终端");
+    app.wait("PTY ready");
+    type_chars("pty-input", &["l", "ls", "ls -la"]);
+    type_chars("directory-path", &["/", "/v", "/var"]);
+    app.press("toggle-pty");
+    type_chars("command-input", &["e", "ec", "echo ok"]);
+
+    // 7. MCP & ACP inputs
+    app.press("nav-MCP");
+    type_chars("mcp-client", &["c", "cu", "cursor"]);
+    app.press("tab-acp");
+    type_chars("acp-client", &["a", "ag", "agent"]);
+    type_chars("acp-root", &["/", "/s", "/srv"]);
+
+    // 8. Settings & Office inputs
+    app.press("nav-设置");
+    type_chars("import-ssh-path", &["/", "/e", "/etc/ssh/ssh_config"]);
+    type_chars("office-address", &["1", "12", "127.0.0.1:2222"]);
+    type_chars("office-key", &["s", "ss", "ssh-ed25519 AAAA"]);
+}

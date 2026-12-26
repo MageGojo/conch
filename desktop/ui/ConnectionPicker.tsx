@@ -42,49 +42,50 @@ function Choices() {
           if (results().length === 1) pick(results()[0].connection_id);
         }}
       />
-      {results().length
-        ? (
-          <List
-            testID="picker-list"
-            smoothWheel
-            each={results()}
-            keyExtractor={item => item.connection_id}
-            estimatedItemSize={58}
-            style={{ height: Math.min(348, windowSize().height - 218, results().length * 58) }}
-          >
-            {(item) => (
-              <View style={{
-                ...row, gap: 8, paddingHorizontal: 10, height: 58, borderRadius: 8,
-                backgroundColor: selected() === item().connection_id ? c().selected : "transparent",
-              }} hoverStyle={{ backgroundColor: c().hover }}>
-                <View
-                  testID={"pick-" + item().connection_id}
-                  accessibilityLabel={item().name}
-                  role="button"
-                  style={{ ...fill, ...row, gap: 9, height: 56, cursor: "pointer" }}
-                  onPress={() => pick(item().connection_id)}
-                >
-                  <Dot online={item().connected} />
-                  <View style={{ ...fill, gap: 4 }}>
-                    <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: "600", color: c().fg }}>
-                      {item().name}
-                    </Text>
-                    <Text numberOfLines={1} style={label()}>{item().folder + "  ·  " + address(item())}</Text>
-                  </View>
-                  <Text style={{ ...label(), color: c().accent }}>
-                    {selected() === item().connection_id && action(item().connection_id) === "选择" ? "已选" : action(item().connection_id)}
+      <If
+        when={results().length > 0}
+        else={<Text style={label()}>{machines().length ? "没有匹配的连接，请更换关键词。" : "尚未保存连接。"}</Text>}
+      >
+        <List
+          testID="picker-list"
+          smoothWheel
+          each={results()}
+          keyExtractor={item => item.connection_id}
+          estimatedItemSize={58}
+          style={{ height: Math.min(348, windowSize().height - 218, results().length * 58) }}
+        >
+          {(item) => (
+            <View style={{
+              ...row, gap: 8, paddingHorizontal: 10, height: 58, borderRadius: 8,
+              backgroundColor: selected() === item().connection_id ? c().selected : "transparent",
+            }} hoverStyle={{ backgroundColor: c().hover }}>
+              <View
+                testID={"pick-" + item().connection_id}
+                accessibilityLabel={item().name}
+                role="button"
+                style={{ ...fill, ...row, gap: 9, height: 56, cursor: "pointer" }}
+                onPress={() => pick(item().connection_id)}
+              >
+                <Dot online={item().connected} />
+                <View style={{ ...fill, gap: 4 }}>
+                  <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: "600", color: c().fg }}>
+                    {item().name}
                   </Text>
+                  <Text numberOfLines={1} style={label()}>{item().folder + "  ·  " + address(item())}</Text>
                 </View>
-                {picker() === "连接"
-                  ? <Button compact id={"picker-connect-" + item().connection_id}
-                      text={fileOnly(item().connection_id) ? "文件" : item().connected ? "打开终端" : "连接"} icon="terminal" kind="accent"
-                      click={() => pick(item().connection_id, true)} />
-                  : null}
+                <Text style={{ ...label(), color: c().accent }}>
+                  {selected() === item().connection_id && action(item().connection_id) === "选择" ? "已选" : action(item().connection_id)}
+                </Text>
               </View>
-            )}
-          </List>
-        )
-        : <Text style={label()}>{machines().length ? "没有匹配的连接，请更换关键词。" : "尚未保存连接。"}</Text>}
+              <If when={picker() === "连接"}>
+                <Button compact id={"picker-connect-" + item().connection_id}
+                  text={fileOnly(item().connection_id) ? "文件" : item().connected ? "打开终端" : "连接"} icon="terminal" kind="accent"
+                  click={() => pick(item().connection_id, true)} />
+              </If>
+            </View>
+          )}
+        </List>
+      </If>
       <View style={{ ...row, gap: 8 }}>
         <Text numberOfLines={1} style={{ ...label(), ...fill }}>
           {picker() === "MCP" ? "选择不会自动授权。" : "绿点表示已连接。"}
@@ -104,7 +105,7 @@ export function ConnectionPicker() {
       backdropStyle={{ backgroundColor: "#06142666" }}
       style={{ ...card(), margin: "auto", width: Math.min(520, windowSize().width - 44), padding: 18 }}
     >
-      {picker() ? <Choices /> : null}
+      <If when={picker() !== null}><Choices /></If>
     </Dialog>
   );
 }

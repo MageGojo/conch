@@ -107,10 +107,10 @@ function Forwards(p: { id: string; routes: Route[]; reload: () => Promise<void> 
       <Text style={heading()}>{"本地转发 · " + name(p.id)}</Text>
       <Text style={label()}>本机仅监听回环地址。端口 0 表示自动分配。</Text>
       <View style={{ ...row, gap: 8 }}>
-        <View style={{ width: 86 }}><Field hint="本机端口" value={local()} change={v => local.set(v)} /></View>
+        <View style={{ width: 86 }}><Field id="forward-local" hint="本机端口" value={local()} change={v => local.set(v)} /></View>
         <Icon name="arrow" />
-        <View style={fill}><Field hint="目标主机" value={destination()} change={v => destination.set(v)} /></View>
-        <View style={{ width: 90 }}><Field hint="目标端口" value={port()} change={v => port.set(v)} /></View>
+        <View style={fill}><Field id="forward-dest" hint="目标主机" value={destination()} change={v => destination.set(v)} /></View>
+        <View style={{ width: 90 }}><Field id="forward-port" hint="目标端口" value={port()} change={v => port.set(v)} /></View>
         <Button text="启动" kind="accent" click={() => change()} />
       </View>
       <Each of={p.routes} key={r => String(r.listen)}>{r =>
@@ -228,7 +228,7 @@ export function Topology() {
           click={()=>{chooseFilter("会话");reset.set(reset()+1);poll(true);}}/>
       </View>
       <Divider/>
-      {warning()?<Text style={{...label(),color:c().danger,padding:8}}>{warning()}</Text>:null}
+      <If when={!!warning()}><Text style={{...label(),color:c().danger,padding:8}}>{warning()}</Text></If>
       <GraphCanvas links={links()} hub={hub} empty={empty} reset={reset()}
         node={id=><Endpoint node={shown().find(n=>n.id===id) || {id,state:"offline",routes:[],files:0}}
           toggle={()=>target.set(id===target()?"":id)} />}/>

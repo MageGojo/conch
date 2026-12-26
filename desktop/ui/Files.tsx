@@ -90,9 +90,9 @@ export function TransferStatus(){
 
 export function Files() {
   return <View style={fill}>
-    {gitTarget() && gitTarget()===selected()
-      ? <Each of={[gitTarget()]} key={id=>id}>{id=><GitPanel id={id()}/>}</Each>
-      : <FileBrowser/>}
+    <If when={!!gitTarget() && gitTarget()===selected()} else={<FileBrowser/>}>
+      <Each of={[gitTarget()]} key={id=>id}>{id=><GitPanel id={id()}/>}</Each>
+    </If>
   </View>;
 }
 
@@ -114,23 +114,17 @@ function FileBrowser(){
   }
   return (
     <View style={fill}>
-      {!selected()
-        ? (
-          <View style={{...fill,justifyContent:"center",alignItems:"center",gap:10}}>
-            <Icon name="folder" size={30} color={c().muted}/>
-            <Text style={heading()}>文件管理</Text>
-            <Button id="choose-files" text="选择连接" icon="server" kind="primary" click={chooseConnection}/>
-          </View>
-        )
-        : (
+      <If
+        when={!selected()}
+        else={
           <DropImport content={<View style={fill}>
             <View style={{ ...row, height: 48, paddingHorizontal: 18, gap: 8 }}>
               <Icon name="folder" color={c().accent} />
               <Text style={{ ...heading(), flex: 1 }}>{name(selected())}</Text>
               <Text style={label()}>{machine(selected())?.protocol==="SSH"?"SFTP":machine(selected())?.protocol}</Text>
-              {machine(selected())?.protocol==="SSH"?<Button id="files-git" text="Git" icon="branch" compact click={()=>openGit(selected())}/>:null}
-              {machine(selected())?.protocol!=="ADB"?<Button id="files-services" text="服务与命令" compact icon="cable"
-                click={()=>openServices(selected(),"sftp")}/>:null}
+              <If when={machine(selected())?.protocol==="SSH"}><Button id="files-git" text="Git" icon="branch" compact click={()=>openGit(selected())}/></If>
+              <If when={machine(selected())?.protocol!=="ADB"}><Button id="files-services" text="服务与命令" compact icon="cable"
+                click={()=>openServices(selected(),"sftp")}/></If>
               <Button id="choose-files" text="选择连接" compact icon="server" click={chooseConnection} />
               <ConnectionActions />
             </View>
@@ -143,6 +137,7 @@ function FileBrowser(){
                 click={() => browse(dir().replace(/\/+$/, "") + "/..")}
               />
               <Input
+                testID="files-dir"
                 style={{ ...input(), flex: 1 }}
                 focusStyle={focus()}
                 value={dir()}
@@ -150,16 +145,17 @@ function FileBrowser(){
                 onSubmit={() => browse(dir())}
               />
               <Button text={listingBusy()?"读取中":"打开"} compact kind="accent" click={() => browse(dir())} />
-              {machine(selected())?.protocol==="SSH"||machine(selected())?.protocol==="ADB"
-                ?<Button compact text="返回终端" icon="terminal" id="return-terminal" click={()=>visit("终端",selected())}/>:null}
+              <If when={machine(selected())?.protocol==="SSH"||machine(selected())?.protocol==="ADB"}>
+                <Button compact text="返回终端" icon="terminal" id="return-terminal" click={()=>visit("终端",selected())}/>
+              </If>
               <Button compact iconOnly icon="reboot" text="刷新目录" click={()=>browse(listedDir()||".")}/>
             </View>
             <Divider />
-            {listError()?<View style={{...row,paddingHorizontal:12,gap:8}}>
+            <If when={!!listError()}><View style={{...row,paddingHorizontal:12,gap:8}}>
               <Text numberOfLines={2} style={{...label(),...fill,color:c().danger}}>{listError()}</Text>
-              {machine(selected())?.protocol==="SSH"?<Button compact text="SFTP 服务" icon="cable"
-                click={()=>openServices(selected(),"sftp")}/>:null}
-            </View>:null}
+              <If when={machine(selected())?.protocol==="SSH"}><Button compact text="SFTP 服务" icon="cable"
+                click={()=>openServices(selected(),"sftp")}/></If>
+            </View></If>
             <List
               smoothWheel
               testID="file-list"
@@ -201,19 +197,17 @@ function FileBrowser(){
                     </Text>
                     <Text style={label()}>{f().mode + "    " + f().size + " B"}</Text>
                   </View>
-                  {f().dir
-                    ? (
-                      <Button
-                        id={"delete-folder-" + f().name}
-                        compact
-                        iconOnly
-                        text={"删除文件夹 " + f().name}
-                        icon="trash"
-                        kind="danger"
-                        click={() => fileOp("delete", undefined, listedPath(f().name))}
-                      />
-                    )
-                    : null}
+                  <If when={f().dir}>
+                    <Button
+                      id={"delete-folder-" + f().name}
+                      compact
+                      iconOnly
+                      text={"删除文件夹 " + f().name}
+                      icon="trash"
+                      kind="danger"
+                      click={() => fileOp("delete", undefined, listedPath(f().name))}
+                    />
+                  </If>
                 </View>
               )}
             </List>
@@ -221,6 +215,7 @@ function FileBrowser(){
             <View style={{ padding: 14, gap: 9, backgroundColor: c().side }}>
               <TransferStatus />
               <Field
+                id="files-remote"
                 hint="远端文件或文件夹完整路径"
                 value={remote()}
                 change={(v) => {
@@ -232,6 +227,7 @@ function FileBrowser(){
               <View style={{ ...row, gap: 10 }}>
                 <View style={fill}>
                   <Field
+                    id="files-local"
                     hint="本机文件完整路径（上传或下载）"
                     value={local()}
                     change={(v) => {local.set(v);confirm.set("");}}
@@ -241,21 +237,22 @@ function FileBrowser(){
                 <Button compact id="choose-download" text="另存为" icon="download" click={()=>chooseLocal(true)}/>
                 <View style={fill}>
                   <Field
+                    id="files-dest"
                     hint="重命名目标路径"
                     value={destination()}
                     change={(v) => destination.set(v)}
                   />
                 </View>
               </View>
-              {content() !== null ? <TextEditor /> : null}
+              <If when={content() !== null}><TextEditor /></If>
               <View style={{ ...row, gap: 6, flexWrap: "wrap" }}>
                 <Button text="上传" icon="upload" kind="accent" click={() => fileOp("upload")} />
                 <Button text="下载" icon="download" kind="accent" click={() => fileOp("download")} />
                 <Button text="重命名" icon="edit" click={() => fileOp("rename")} />
                 <Button id="open-text" text="打开文本" icon="file" click={() => fileOp("read")} />
-                {content() !== null
-                  ? <Button text="保存文本" kind="primary" click={() => fileOp("write")} />
-                  : null}
+                <If when={content() !== null}>
+                  <Button text="保存文本" kind="primary" click={() => fileOp("write")} />
+                </If>
                 <View style={fill} />
                 <Button
                   id="delete-file"
@@ -265,16 +262,21 @@ function FileBrowser(){
                   click={() => fileOp("delete")}
                 />
               </View>
-              {confirm()
-                ? (
-                  <Text style={{ color: c().danger, fontSize: 12 }}>
-                    {"再次点击同一按钮确认：" + remote() + "  ·  " + local()}
-                  </Text>
-                )
-                : null}
+              <If when={!!confirm()}>
+                <Text style={{ color: c().danger, fontSize: 12 }}>
+                  {"再次点击同一按钮确认：" + remote() + "  ·  " + local()}
+                </Text>
+              </If>
             </View>
           </View>}/>
-        )}
+        }
+      >
+        <View style={{...fill,justifyContent:"center",alignItems:"center",gap:10}}>
+          <Icon name="folder" size={30} color={c().muted}/>
+          <Text style={heading()}>文件管理</Text>
+          <Button id="choose-files" text="选择连接" icon="server" kind="primary" click={chooseConnection}/>
+        </View>
+      </If>
     </View>
   );
 }

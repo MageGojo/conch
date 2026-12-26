@@ -172,20 +172,20 @@ export function Interactive(p:{id:string}){
         }}
         onChange={({value})=>reset(value)}
         onSubmit={()=>{if(focus()==="shell"&&!paste())send("\r");}} submitBehavior="submit"/>
-      {focus()==="shell"&&display()?.cursor&&!display()?.closed?<View style={{position:"absolute",left:(display()?.x||0)*w(),top:(display()?.y||0)*h(),width:w(),height:h(),backgroundColor:c().accent,opacity:.45}}/>:null}
+      <If when={focus()==="shell"&&!!display()?.cursor&&!display()?.closed}><View style={{position:"absolute",left:(display()?.x||0)*w(),top:(display()?.y||0)*h(),width:w(),height:h(),backgroundColor:c().accent,opacity:.45}}/></If>
     </View>
-    {display()?.offset?<View style={row}>
-      <Button compact icon="down" text={"返回实时终端 · "+display()?.offset+" 行"} click={()=>scroll(-2000)}/>
-    </View>:null}
-    {paste()?<View style={{...row,gap:8}}><Text style={{...label(),...fill}}>粘贴包含换行，可能立即执行命令。</Text>
-      <Button text="取消" click={()=>paste.set("")}/><Button id="pty-confirm-paste" text="确认发送" kind="danger" click={()=>{send(paste());paste.set("");}}/></View>:null}
-    {options()?<View style={{...row,gap:5,flexWrap:"wrap"}}>
+    <If when={!!display()?.offset}><View style={row}>
+      <Button compact icon="down" text={"返回实时终端 · "+(display()?.offset || 0)+" 行"} click={()=>scroll(-2000)}/>
+    </View></If>
+    <If when={!!paste()}><View style={{...row,gap:8}}><Text style={{...label(),...fill}}>粘贴包含换行，可能立即执行命令。</Text>
+      <Button text="取消" click={()=>paste.set("")}/><Button id="pty-confirm-paste" text="确认发送" kind="danger" click={()=>{send(paste());paste.set("");}}/></View></If>
+    <If when={options()}><View style={{...row,gap:5,flexWrap:"wrap"}}>
       <Button compact text="Esc" click={()=>send("\x1b")}/>
       <Button compact text="Ctrl+C" click={()=>send("\x03")}/>
       <Button compact text="Ctrl+D" click={()=>send("\x04")}/>
       <Button compact text="清屏" icon="broom" click={()=>send("\x0c")}/>
       <Text style={{...label(),...fill}}>密码和交互程序请点击上方终端输入。</Text>
-    </View>:null}
+    </View></If>
     <View style={{...row,height:35,gap:5,paddingHorizontal:6,borderRadius:7,
       borderWidth:1,borderColor:focus()==="editor"?c().accent:c().line,backgroundColor:c().input}}>
       <Input ref={editor} testID="pty-input" accessibilityLabel="命令输入" autoFocus={resumeDraft}
@@ -196,11 +196,18 @@ export function Interactive(p:{id:string}){
         onFocus={()=>focus.set("editor")} onBlur={()=>blur("editor")}
         onChange={({value})=>{recall=-1;stash="";draft.set(value);}}
         onSubmit={submitLine} submitBehavior="submit"/>
-      {display()?.closed?<Button compact text="重新打开" icon="reboot" click={restart}/>:<>
-        <Button compact id="pty-history" icon="history" text="历史" click={()=>history(1)}/>
-        <Button compact id="pty-options" icon="settings" text="选项" kind={options()?"accent":"plain"} click={()=>options.set(!options())}/>
-        <Button compact iconOnly text="中断 Ctrl+C" icon="stop" click={()=>send("\x03")}/>
-      </>}
+      <If
+        when={!!display()?.closed}
+        else={
+          <>
+            <Button compact id="pty-history" icon="history" text="历史" click={()=>history(1)}/>
+            <Button compact id="pty-options" icon="settings" text="选项" kind={options()?"accent":"plain"} click={()=>options.set(!options())}/>
+            <Button compact iconOnly text="中断 Ctrl+C" icon="stop" click={()=>send("\x03")}/>
+          </>
+        }
+      >
+        <Button compact text="重新打开" icon="reboot" click={restart}/>
+      </If>
     </View>
   </View>;
 }

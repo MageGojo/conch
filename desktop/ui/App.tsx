@@ -22,22 +22,47 @@ function App() {
     <View testID="shell" style={{ ...fill, backgroundColor: c().canvas }}>
       <View style={{ ...fill, flexDirection: "row" }}>
         <Navigation />
-        {sidebarWidth() ? <Sidebar /> : null}
+        <If when={sidebarWidth() > 0}><Sidebar /></If>
         <View style={fill}>
-          {error() || notice() ? <Feedback /> : null}
-          {editor()
-            ? <EditConnection />
-            : page() === "连接"
-            ? <Dashboard />
-            : page() === "终端"
-            ? <Workbench />
-            : page() === "文件"
-            ? <Files />
-            : page() === "监控"
-            ? <Monitor />
-            : page() === "MCP"
-            ? <Mcp />
-            : <Settings />}
+          <If when={!!(error() || notice())}><Feedback /></If>
+          <If
+            when={!!editor()}
+            else={
+              <If
+                when={page() === "连接"}
+                else={
+                  <If
+                    when={page() === "终端"}
+                    else={
+                      <If
+                        when={page() === "文件"}
+                        else={
+                          <If
+                            when={page() === "监控"}
+                            else={
+                              <If when={page() === "MCP"} else={<Settings />}>
+                                <Mcp />
+                              </If>
+                            }
+                          >
+                            <Monitor />
+                          </If>
+                        }
+                      >
+                        <Files />
+                      </If>
+                    }
+                  >
+                    <Workbench />
+                  </If>
+                }
+              >
+                <Dashboard />
+              </If>
+            }
+          >
+            <EditConnection />
+          </If>
         </View>
       </View>
       <StatusBar />
@@ -45,7 +70,7 @@ function App() {
       <ServiceDialog />
       <ConnectionPicker />
       <RemoveConnectionDialog />
-      {approval() ? <DeletePrompt /> : null}
+      <If when={!!approval()}><DeletePrompt /></If>
     </View>
   );
 }

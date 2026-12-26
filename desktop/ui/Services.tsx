@@ -91,53 +91,62 @@ function Panel(p:{target:Target}) {
       </View>
       <Divider/>
       <Scroll testID="service-scroll" smoothWheel style={fill} contentStyle={{gap:12,paddingBottom:10}}>
-        {kind()==="git"?<View style={{gap:6}}>
+        <If when={kind()==="git"}><View style={{gap:6}}>
           <Text style={label()}>远端仓库（可选）</Text>
-          <Field value={repo()} hint="如 project.git，留空只检查 Git" change={v=>{if(!busy()){repo.set(v);run("preview");}}}/>
-        </View>:null}
-        {busy()||warn()?<Text selectable style={{...label(),color:warn()?c().danger:c().accent}}>{busy()||warn()}</Text>:null}
-        {report()?<>
+          <Field id="service-repo" value={repo()} hint="如 project.git，留空只检查 Git" change={v=>{if(!busy()){repo.set(v);run("preview");}}}/>
+        </View></If>
+        <If when={!!(busy()||warn())}><Text selectable style={{...label(),color:warn()?c().danger:c().accent}}>{busy()||warn()}</Text></If>
+        <If when={!!report()}>
           <View style={{...row,gap:8}}>
-            {ready()?<Badge text="可用" tone="good"/>:null}
-            <Text style={{...label(),...fill}}>{report()!.detail}</Text>
+            <If when={ready()}><Badge text="可用" tone="good"/></If>
+            <Text style={{...label(),...fill}}>{report()?.detail || ""}</Text>
           </View>
-          {report()!.platform && (report()!.removal || report()!.state==="deploy" || report()!.state==="ready")?
+          <If when={!!report()?.platform && (!!report()?.removal || report()?.state==="deploy" || report()?.state==="ready")}>
             <View style={{backgroundColor:c().input,borderRadius:10,padding:10,gap:6}}>
               <View style={{...row,gap:6}}>
-                <Text style={{...label(),...fill}}>{titles[kind()]+"  ·  "+report()!.platform+"  ·  "+(report()!.bytes/1048576).toFixed(1)+" MiB"}</Text>
-                {report()!.removal&&!busy()?<Button compact id="service-uninstall" kind="danger" text="一键卸载" icon="trash" click={()=>run("uninstall")}/>:null}
+                <Text style={{...label(),...fill}}>{titles[kind()]+"  ·  "+(report()?.platform || "")+"  ·  "+((report()?.bytes || 0)/1048576).toFixed(1)+" MiB"}</Text>
+                <If when={!!report()?.removal&&!busy()}><Button compact id="service-uninstall" kind="danger" text="一键卸载" icon="trash" click={()=>run("uninstall")}/></If>
               </View>
-              <Text selectable style={{...mono,fontSize:11,color:c().muted}}>{"SHA-256  "+report()!.sha}</Text>
-              {report()!.removal?<View style={{...row,gap:6}}>
+              <Text selectable style={{...mono,fontSize:11,color:c().muted}}>{"SHA-256  "+(report()?.sha || "")}</Text>
+              <If when={!!report()?.removal}><View style={{...row,gap:6}}>
                 <Text style={{...label(),...fill}}>{ftp()?"卸载会停止临时 FTP，保留上传文件。":"仅移除内置程序，不删除目录中的数据。"}</Text>
-                <Button compact text={copied()===report()!.uninstall?"已复制":"复制卸载命令"} icon="copy" click={()=>copy(report()!.uninstall!)}/>
-              </View>:null}
-            </View>:null}
-          {report()!.approval && !busy()?<View style={{...card(),padding:12,gap:9}}>
+                <Button compact text={copied()===report()?.uninstall?"已复制":"复制卸载命令"} icon="copy" click={()=>copy(report()!.uninstall!)}/>
+              </View></If>
+            </View>
+          </If>
+          <If when={!!report()?.approval && !busy()}><View style={{...card(),padding:12,gap:9}}>
             <Text style={{fontWeight:"600",fontSize:13,color:c().fg}}>待确认 · {titles[kind()]}</Text>
-            <Text selectable style={{...mono,...label()}}>{report()!.steps.join("\n")}</Text>
-            {confirm()?<Text style={{...label(),color:c().danger}}>{"将在 "+address(profile)+" 执行以上操作，请核对目标。"}</Text>:null}
+            <Text selectable style={{...mono,...label()}}>{report()?.steps.join("\n") || ""}</Text>
+            <If when={!!confirm()}><Text style={{...label(),color:c().danger}}>{"将在 "+address(profile)+" 执行以上操作，请核对目标。"}</Text></If>
             <View style={{...row,gap:6}}>
-              {confirm()?<Button id="service-cancel" text="取消" compact click={()=>confirm.set("")}/>:null}
+              <If when={!!confirm()}><Button id="service-cancel" text="取消" compact click={()=>confirm.set("")}/></If>
               <Button id={confirm()?"service-confirm":"service-install"} compact kind="primary"
-                text={confirm()?"确认执行":report()!.state==="create"?"创建裸仓库":report()!.state==="ready"?"改用内置版":"上传并部署"} click={install}/>
+                text={confirm()?"确认执行":report()?.state==="create"?"创建裸仓库":report()?.state==="ready"?"改用内置版":"上传并部署"} click={install}/>
               <View style={fill}/>
-              <Button text={copied()===report()!.install?"已复制":"复制执行命令"} compact icon="copy" click={()=>copy(report()!.install!)}/>
+              <Button text={copied()===report()?.install?"已复制":"复制执行命令"} compact icon="copy" click={()=>copy(report()!.install!)}/>
             </View>
-          </View>:null}
-          {kind()==="git" && ready() && repo().trim() && initial.select ?
-            <Button text="在 Git 面板使用此仓库" kind="accent" compact click={()=>{initial.select!(repo().trim());target.set(null);}}/>:null}
-          {ftp() && report()!.running ?
+          </View></If>
+          <If when={kind()==="git" && ready() && !!repo().trim() && !!initial.select}>
+            <Button text="在 Git 面板使用此仓库" kind="accent" compact click={()=>{initial.select!(repo().trim());target.set(null);}}/>
+          </If>
+          <If
+            when={ftp() && !!report()?.running}
+            else={
+              <If when={ftp() && ready()}>
+                <View style={{gap:8}}>
+                  <Text style={label()}>临时 FTP · 只共享 ~/Conch-FTP，不使用 SSH 口令</Text>
+                  <View style={{...row,gap:8}}>
+                    <View style={fill}><Field id="ftp-password" masked hint="单独设置 12–128 位临时口令" value={password()} change={v=>password.set(v)}/></View>
+                    <Button id="ftp-start" text="启动隧道" kind="accent" click={()=>run("start")}/>
+                  </View>
+                </View>
+              </If>
+            }
+          >
             <Text style={{...label(),color:c().good}}>FTP 正在运行 · 127.0.0.1:2121 · 用户 conch。关闭窗口后仍可使用，点停止或退出应用结束。</Text>
-          :ftp() && ready()?<View style={{gap:8}}>
-            <Text style={label()}>临时 FTP · 只共享 ~/Conch-FTP，不使用 SSH 口令</Text>
-            <View style={{...row,gap:8}}>
-              <View style={fill}><Field masked hint="单独设置 12–128 位临时口令" value={password()} change={v=>password.set(v)}/></View>
-              <Button id="ftp-start" text="启动隧道" kind="accent" click={()=>run("start")}/>
-            </View>
-          </View>:null}
+          </If>
           <Text style={{fontSize:13,fontWeight:"600",color:c().fg}}>本机连接命令</Text>
-          <Each of={report()!.commands} key={item=>item[1]}>{item=>
+          <Each of={report()?.commands || []} key={item=>item[1]}>{item=>
             <View style={{backgroundColor:c().input,borderRadius:9,padding:11,gap:6}}>
               <View style={{...row,gap:8}}>
                 <Text style={{...label(),...fill}}>{item()[0]}</Text>
@@ -147,7 +156,7 @@ function Panel(p:{target:Target}) {
             </View>}
           </Each>
           <Text style={label()}>命令不含口令。r-shell 使用已保存的认证；系统命令使用本机客户端的认证配置。</Text>
-        </>:null}
+        </If>
       </Scroll>
     </View>
   );
@@ -157,6 +166,6 @@ export function ServiceDialog(){
   return <Dialog open={!!target()} onOpenChange={({open})=>{if(!open)target.set(null);}}
     animation="fade" accessibilityLabel="服务与连接命令" backdropStyle={{backgroundColor:"#06142666"}}
     style={{...card(),margin:"auto",padding:18,width:Math.min(618,windowSize().width-42),height:Math.min(596,windowSize().height-54)}}>
-    {target()?<Panel target={target()!}/>:null}
+    <Each of={target()?[target()!]:[]} key={t=>t.profile.connection_id+":"+t.kind}>{t=><Panel target={t()}/>}</Each>
   </Dialog>;
 }

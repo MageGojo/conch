@@ -20,10 +20,14 @@ function DraftField(p: { field: keyof Draft; title: string; hint?: string; secre
     <View style={{ gap: 6 }}>
       <Text style={label()}>{p.title}</Text>
       <Field
+        id={"edit-" + p.field}
         value={editor()?.[p.field] || ""}
         hint={p.hint || ""}
         masked={p.secret}
-        change={(v) => editor.set({ ...editor()!, [p.field]: v })}
+        change={(v) => {
+          const cur = editor();
+          if (cur) editor.set({ ...cur, [p.field]: v });
+        }}
       />
     </View>
   );
@@ -63,24 +67,32 @@ export function EditConnection() {
       <View style={{ ...card(), padding: 22, gap: 14 }}>
         <View style={{ ...row, gap: 5, flexWrap:"wrap" }}>
           <Text style={{ ...heading(), flex: 1 }}>{editor()?.id ? "编辑连接" : "新建连接"}</Text>
-          {modes().map((mode) => (
-            <Button
-              id={"protocol-"+mode} compact text={mode}
-              kind={editor()?.protocol === mode ? "accent" : "plain"}
-              click={() => {
-                if (editor()?.protocol !== mode) {
-                  editor.set({
-                    ...editor()!,
-                    protocol: mode,
-                    ...(sshMode(mode)&&sshMode(editor()!.protocol) ? {} : {
-                      port:mode==="ADB"?"5555":sshMode(mode)?"22":"21",
-                      password:"",key:"",passphrase:"",auth:"password",
-                    }),
-                  });
-                }
-              }}
-            />
-          ))}
+          <Each of={modes()} key={(mode) => mode}>
+            {(mode) => (
+              <Button
+                id={"protocol-" + mode()}
+                compact
+                text={mode()}
+                kind={editor()?.protocol === mode() ? "accent" : "plain"}
+                click={() => {
+                  const m = mode();
+                  if (editor()?.protocol !== m) {
+                    editor.set({
+                      ...editor()!,
+                      protocol: m,
+                      ...(sshMode(m) && sshMode(editor()!.protocol) ? {} : {
+                        port: m === "ADB" ? "5555" : sshMode(m) ? "22" : "21",
+                        password: "",
+                        key: "",
+                        passphrase: "",
+                        auth: "password",
+                      }),
+                    });
+                  }
+                }}
+              />
+            )}
+          </Each>
         </View>
         <Divider />
         <View style={{ ...row, gap: 14 }}>
@@ -99,53 +111,83 @@ export function EditConnection() {
             <DraftField field="port" title="端口" />
           </View>
         </View>
-        {namedGroups().length?<View style={{...row,flexWrap:"wrap",gap:5}}>
+        <If when={namedGroups().length > 0}>
+          <View style={{ ...row, flexWrap: "wrap", gap: 5 }}>
             <Text style={label()}>选择分组</Text>
-            <Each of={namedGroups()} key={g=>g}>{g=>
-              <Button compact text={groupTitle(g())} kind={editor()?.folder===g()?"accent":"plain"}
-                click={()=>editor.set({...editor()!,folder:g()})}/>
-            }</Each>
-          </View>:null}
-        {editor()?.protocol==="Git"?<Text style={label()}>Git 走 SSH，使用服务器账号和仓库路径，不要求远程终端。</Text>:null}
-        {editor()?.protocol==="SFTP"?<Text style={label()}>SFTP 走 SSH，打开连接后直接进入文件管理。</Text>:null}
-        {isFtp() ? (
-          <View style={{gap:12}}>
-            <Text style={{...label(),color:editor()?.protocol==="FTP"?c().danger:c().text}}>
-              {editor()?.protocol==="FTP"?"FTP 不加密账号、密码和文件，建议改用 FTPS 或 SFTP。":"显式 FTPS · AUTH TLS · 校验服务器证书"}
-            </Text>
-            <DraftField field="username" title="用户名"/>
-            <DraftField field="password" title="口令" hint={savedPassword()?"已保存口令，留空不修改":"请输入 FTP 口令"} secret/>
+            <Each of={namedGroups()} key={(g) => g}>
+              {(g) => (
+                <Button
+                  compact
+                  text={groupTitle(g())}
+                  kind={editor()?.folder === g() ? "accent" : "plain"}
+                  click={() => editor.set({ ...editor()!, folder: g() })}
+                />
+              )}
+            </Each>
           </View>
-        ) : editor()?.protocol !== "ADB"
-          ? (
-            <View style={{ gap: 12 }}>
-              <DraftField field="username" title="用户名" />
-              <View style={{ ...row, gap: 8 }}>
-                <Button
-                  text="密码"
-                  icon="lock"
-                  kind={editor()?.auth === "password" ? "accent" : "plain"}
-                  click={() => editor.set({ ...editor()!, auth: "password" })}
-                />
-                <Button
-                  text="私钥"
-                  icon="key"
-                  kind={editor()?.auth === "publickey" ? "accent" : "plain"}
-                  click={() => editor.set({ ...editor()!, auth: "publickey" })}
-                />
-                <Button text="SSH Agent" kind={editor()?.auth === "agent" ? "accent" : "plain"}
-                  click={() => editor.set({ ...editor()!, auth: "agent" })} />
-              </View>
-              {editor()?.auth === "agent" ? null : editor()?.auth === "password"
-                ? (
+        </If>
+        <If when={editor()?.protocol === "Git"}>
+          <Text style={label()}>Git 走 SSH，使用服务器账号和仓库路径，不要求远程终端。</Text>
+        </If>
+        <If when={editor()?.protocol === "SFTP"}>
+          <Text style={label()}>SFTP 走 SSH，打开连接后直接进入文件管理。</Text>
+        </If>
+        <If
+          when={isFtp()}
+          else={
+            <If
+              when={editor()?.protocol !== "ADB"}
+              else={
+                <View style={{ gap: 12 }}>
+                  <DraftField field="address" title="无线调试配对地址" hint="主机:配对端口" />
+                  <DraftField field="code" title="配对码" secret />
+                  <Button
+                    text="配对设备"
+                    icon="phone"
+                    kind="accent"
+                    click={() =>
+                      action("pair", async () => {
+                        await call("pair", { address: editor()?.address, code: editor()?.code });
+                        if (editor()) editor.set({ ...editor()!, code: "" });
+                        notice.set("配对成功");
+                      })}
+                  />
+                </View>
+              }
+            >
+              <View style={{ gap: 12 }}>
+                <DraftField field="username" title="用户名" />
+                <View style={{ ...row, gap: 8 }}>
+                  <Button
+                    id="auth-password"
+                    text="密码"
+                    icon="lock"
+                    kind={editor()?.auth === "password" ? "accent" : "plain"}
+                    click={() => editor.set({ ...editor()!, auth: "password" })}
+                  />
+                  <Button
+                    id="auth-publickey"
+                    text="私钥"
+                    icon="key"
+                    kind={editor()?.auth === "publickey" ? "accent" : "plain"}
+                    click={() => editor.set({ ...editor()!, auth: "publickey" })}
+                  />
+                  <Button
+                    id="auth-agent"
+                    text="SSH Agent"
+                    kind={editor()?.auth === "agent" ? "accent" : "plain"}
+                    click={() => editor.set({ ...editor()!, auth: "agent" })}
+                  />
+                </View>
+                <If when={editor()?.auth === "password"}>
                   <DraftField
                     field="password"
                     title="密码"
                     hint={savedPassword() ? "已保存密码，留空不修改" : "尚未保存密码，请输入 SSH 密码"}
                     secret
                   />
-                )
-                : (
+                </If>
+                <If when={editor()?.auth !== "agent" && editor()?.auth !== "password"}>
                   <View style={{ gap: 12 }}>
                     <DraftField
                       field="key"
@@ -154,40 +196,31 @@ export function EditConnection() {
                     />
                     <DraftField field="passphrase" title="私钥口令" secret />
                   </View>
-                )}
-            </View>
-          )
-          : (
-            <View style={{ gap: 12 }}>
-              <DraftField field="address" title="无线调试配对地址" hint="主机:配对端口" />
-              <DraftField field="code" title="配对码" secret />
-              <Button
-                text="配对设备"
-                icon="phone"
-                kind="accent"
-                click={() =>
-                  action("pair", async () => {
-                    await call("pair", { address: editor()?.address, code: editor()?.code });
-                    if (editor()) editor.set({ ...editor()!, code: "" });
-                    notice.set("配对成功");
-                  })}
-              />
-            </View>
-          )}
+                </If>
+              </View>
+            </If>
+          }
+        >
+          <View style={{ gap: 12 }}>
+            <Text style={{ ...label(), color: editor()?.protocol === "FTP" ? c().danger : c().text }}>
+              {editor()?.protocol === "FTP" ? "FTP 不加密账号、密码和文件，建议改用 FTPS 或 SFTP。" : "显式 FTPS · AUTH TLS · 校验服务器证书"}
+            </Text>
+            <DraftField field="username" title="用户名" />
+            <DraftField field="password" title="口令" hint={savedPassword() ? "已保存口令，留空不修改" : "请输入 FTP 口令"} secret />
+          </View>
+        </If>
         <DraftField field="tags" title="标签" hint="逗号分隔，如 platform:ios 或 jump:跳板连接名" />
         <DraftField field="description" title="备注" />
         <Divider />
         <View style={{ ...row, gap: 10 }}>
-          {editor()?.id
-            ? (
-              <Button
-                text={confirm() === "remove" ? "确认移除连接" : "移除"}
-                icon="trash"
-                kind="danger"
-                click={remove}
-              />
-            )
-            : null}
+          <If when={!!editor()?.id}>
+            <Button
+              text={confirm() === "remove" ? "确认移除连接" : "移除"}
+              icon="trash"
+              kind="danger"
+              click={remove}
+            />
+          </If>
           <View style={fill} />
           <Button
             text="取消"

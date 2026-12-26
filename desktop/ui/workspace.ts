@@ -44,7 +44,7 @@ const emptyGrant=(inbound=false):Grant=>({
 export const grant=signal<Grant>(emptyGrant());
 type Service = {
   revision?: number; waiting?:number;
-  saved?:boolean; autoStart?:boolean; warning?:string;
+  saved?:boolean; autoStart?:boolean; launchAtLogin?:boolean; warning?:string;
   grant?: Grant;
   pending?: {request:string;client:string;tool:string;summary:unknown}[];
   mode?: McpMode;
@@ -704,7 +704,7 @@ export function showAgent(tab:"MCP"|"ACP"){
   else manageAcp("");
 }
 export const mcpBusy=signal(false);
-type ServiceAction = "" | "restore" | "start" | "stop" | "revoke" | "auto" | "approve" | "deny";
+type ServiceAction = "" | "restore" | "start" | "stop" | "revoke" | "auto" | "launchAtLogin" | "approve" | "deny";
 export const acp=signal<Service>({running:false,url:"stdio",tools:[]});
 export const acpGrant=signal<Grant>(emptyGrant(true));
 export const acpBusy=signal(false);
@@ -719,17 +719,24 @@ function control(inbound:boolean,op:ServiceAction,request:string){
   return action(kind,async()=>{
     if(op)pending.set(true);
     try {
+      const enabled = op === "launchAtLogin" ? !state().launchAtLogin : !state().autoStart;
       const next=await call<Service>(kind,{
-        action:op, request, enabled:!state().autoStart,
+        action:op, request, enabled,
         ...(!inbound?{mode:preferences().mcpMode}:{}),
         ...(op==="start"&&!state().saved?{grant:inbound?draft():{client:draft().client.trim().replace(/\s+/g,"-")||"local",minutes:draft().minutes}}:{}),
       });
-      if(inbound){acp.set(next);acpWaiting.set(next.pending?.length||0);}
-      else updateMcp(next);
+      if(inbound){
+        acp.set(next);acpWaiting.set(next.pending?.length||0);
+        if(op==="launchAtLogin")service.set({...service(),launchAtLogin:next.launchAtLogin});
+      } else {
+        updateMcp(next);
+        if(next.launchAtLogin!==undefined)acp.set({...acp(),launchAtLogin:next.launchAtLogin});
+      }
       if(op==="revoke"&&!next.saved)draft.set(emptyGrant(inbound));
       if(next.warning)error.set(kind.toUpperCase()+" · "+next.warning);
       else if(op==="revoke")notice.set(kind.toUpperCase()+" 授权已撤销，旧配置已失效");
-      else if(op==="stop"&&next.saved)notice.set("服务已暂停，授权保留。再次启动可复用原配置。");
+      else if(op==="launchAtLogin")notice.set(next.launchAtLogin?"已开启开机自启动，永久令牌随系统启动自动生效":"已关闭开机自启动");
+      else if(op==="stop"&&next.saved)notice.set("服务已暂停，永久令牌与开机自启保留。");
     }finally{if(op)pending.set(false);}
   });
 }

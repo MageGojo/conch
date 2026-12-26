@@ -249,24 +249,35 @@ function GroupForm(p:{request:Change}) {
   }
   return <View style={{gap:14}}>
     <Text style={heading()}>{titles[req.kind]}</Text>
-    {req.kind==="delete"
-      ? <Text style={label()}>{"删除「"+groupTitle(req.from)+"」后，"+req.members.length+" 个连接将移入未分组。不会删除连接、凭据或远程文件。"}</Text>
-      : req.kind==="move"
-      ? <Scroll smoothWheel style={{height:210}}>
-          <Each of={[...new Set([ungrouped,...namedGroups()])].filter(v=>v!==req.from)} key={v=>v}>{v=>
-            <Button id={"move-to-"+v()} icon="folder" text={groupTitle(v())} click={()=>apply(v())}/>
-          }</Each>
-          {!namedGroups().some(n=>n!==req.from) && req.from===ungrouped
-            ? <Button id="move-new" text="新建分组" icon="plus" click={()=>openGroup("create")}/> : null}
-        </Scroll>
-      : <Input testID="group-name" autoFocus value={text()} placeholder="分组名称"
-          style={input()} focusStyle={focus()} onChange={({value})=>text.set(value)}
-          onSubmit={()=>apply()}/>}
-    {failure()?<Text style={{...label(),color:c().danger}}>{failure()}</Text>:null}
+    <If
+      when={req.kind==="delete"}
+      else={
+        <If
+          when={req.kind==="move"}
+          else={
+            <Input testID="group-name" autoFocus value={text()} placeholder="分组名称"
+              style={input()} focusStyle={focus()} onChange={({value})=>text.set(value)}
+              onSubmit={()=>apply()}/>
+          }
+        >
+          <Scroll smoothWheel style={{height:210}}>
+            <Each of={[...new Set([ungrouped,...namedGroups()])].filter(v=>v!==req.from)} key={v=>v}>{v=>
+              <Button id={"move-to-"+v()} icon="folder" text={groupTitle(v())} click={()=>apply(v())}/>
+            }</Each>
+            <If when={!namedGroups().some(n=>n!==req.from) && req.from===ungrouped}>
+              <Button id="move-new" text="新建分组" icon="plus" click={()=>openGroup("create")}/>
+            </If>
+          </Scroll>
+        </If>
+      }
+    >
+      <Text style={label()}>{"删除「"+groupTitle(req.from)+"」后，"+req.members.length+" 个连接将移入未分组。不会删除连接、凭据或远程文件。"}</Text>
+    </If>
+    <If when={!!failure()}><Text style={{...label(),color:c().danger}}>{failure()}</Text></If>
     <View style={{...row,gap:8}}><View style={fill}/>
       <Button id="cancel-group" text="取消" click={()=>{if(!saving())change.set(null);}}/>
-      {req.kind!=="move"?<Button id="confirm-group" text={saving()?"正在保存…":req.kind==="delete"?"确认删除分组":"保存"}
-        kind={req.kind==="delete"?"danger":"primary"} click={()=>apply()}/>:null}
+      <If when={req.kind!=="move"}><Button id="confirm-group" text={saving()?"正在保存…":req.kind==="delete"?"确认删除分组":"保存"}
+        kind={req.kind==="delete"?"danger":"primary"} click={()=>apply()}/></If>
     </View>
   </View>;
 }

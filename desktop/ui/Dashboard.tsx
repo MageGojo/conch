@@ -279,41 +279,46 @@ export function Dashboard() {
         />
         <ThemeButton />
       </View>
-      {topologyOpen() ? <Topology /> : (
-      <Scroll ref={scroll} smoothWheel testID="connection-grid" style={fill} contentStyle={{ padding: 20, gap: 20 }}>
-        <View
-          style={{
-            ...row,
-            gap: 12,
-            padding: 16,
-            borderRadius: 14,
-            backgroundColor: c().tile,
-            borderWidth: 1,
-            borderColor: c().subtle,
-          }}
-        >
-          <View
-            style={{ ...center, width: 40, height: 40, borderRadius: 9, backgroundColor: c().brand }}
-          >
-            <Icon name="laptop" size={21} color={c().ink} />
-          </View>
-          <View style={{ ...fill, gap: 3 }}>
-            <Text style={{ ...heading(), fontSize: 15 }}>本机监控</Text>
-            <Text numberOfLines={1} style={{ fontSize: 11.5, color: c().muted }}>
-              查看这台电脑的 CPU / 内存 / 磁盘 / 网络（无需连接）
-            </Text>
-          </View>
-          <Button
-            text="查看监控"
-            id="local-monitor"
-            kind="accent"
-            icon="monitor"
-            click={() => visit("监控", "")}
-          />
-        </View>
-        <GroupedCards columns={columns()} width={cardWidth()} />
-      </Scroll>
-      )}
+      <If
+        when={topologyOpen()}
+        else={
+          <Scroll ref={scroll} smoothWheel testID="connection-grid" style={fill} contentStyle={{ padding: 20, gap: 20 }}>
+            <View
+              style={{
+                ...row,
+                gap: 12,
+                padding: 16,
+                borderRadius: 14,
+                backgroundColor: c().tile,
+                borderWidth: 1,
+                borderColor: c().subtle,
+              }}
+            >
+              <View
+                style={{ ...center, width: 40, height: 40, borderRadius: 9, backgroundColor: c().brand }}
+              >
+                <Icon name="laptop" size={21} color={c().ink} />
+              </View>
+              <View style={{ ...fill, gap: 3 }}>
+                <Text style={{ ...heading(), fontSize: 15 }}>本机监控</Text>
+                <Text numberOfLines={1} style={{ fontSize: 11.5, color: c().muted }}>
+                  查看这台电脑的 CPU / 内存 / 磁盘 / 网络（无需连接）
+                </Text>
+              </View>
+              <Button
+                text="查看监控"
+                id="local-monitor"
+                kind="accent"
+                icon="monitor"
+                click={() => visit("监控", "")}
+              />
+            </View>
+            <GroupedCards columns={columns()} width={cardWidth()} />
+          </Scroll>
+        }
+      >
+        <Topology />
+      </If>
     </View>
   );
 }

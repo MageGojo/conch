@@ -156,90 +156,85 @@ export function CommandBar(p: { submit: () => void; focus: (fn: () => void) => v
   return (
     <View style={{ backgroundColor: c().side, flexShrink: 0 }}>
       <Divider />
-      {menu() === "history" || choices().length
-        ? (
-          <View testID="completion-list" style={{ padding: 10, gap: 5, backgroundColor: c().surface }}>
-            <View style={{ ...row, gap: 8, paddingHorizontal: 5, minHeight: 22 }}>
-              <Icon name={menu() === "history" ? "history" : "book"} size={14} color={c().accent} />
-              <Text style={{ ...label(), flex: 1 }}>
-                {menu() === "history" ? "此终端常用 · 按使用次数" : "命令建议"}
-              </Text>
-              {menu() === "history" && current().history().length
-                ? (
-                  <Button
-                    compact
-                    text={confirmClear() ? "确认清除" : "清除常用"}
-                    id="forget-commands"
-                    kind="danger"
-                    click={clearHistory}
-                  />
-                )
-                : <Text style={{ fontSize: 11, color: c().muted }}>↑ ↓ 选择　Tab 填入</Text>}
-              <Button compact iconOnly icon="close" text="关闭建议" click={close} />
-            </View>
-            {!choices().length
-              ? (
-                <Text style={{ ...label(), padding: 9 }}>
-                  没有匹配的常用命令。只记成功的常用操作，行首加空格可跳过记录。
-                </Text>
-              )
-              : null}
-            <Scroll ref={list} smoothWheel style={{ maxHeight: listHeight() }}>
-              <Each of={choices()} key={(v) => v.command}>
-                {(item, i) => (
-                  <View
-                    role="button"
-                    testID={"suggest-" + item().command}
-                    onPress={() => {
-                      current().recall = -1;
-                      fillLine(item().command);
-                    }}
+      <If when={menu() === "history" || choices().length > 0}>
+        <View testID="completion-list" style={{ padding: 10, gap: 5, backgroundColor: c().surface }}>
+          <View style={{ ...row, gap: 8, paddingHorizontal: 5, minHeight: 22 }}>
+            <Icon name={menu() === "history" ? "history" : "book"} size={14} color={c().accent} />
+            <Text style={{ ...label(), flex: 1 }}>
+              {menu() === "history" ? "此终端常用 · 按使用次数" : "命令建议"}
+            </Text>
+            <If
+              when={menu() === "history" && current().history().length > 0}
+              else={<Text style={{ fontSize: 11, color: c().muted }}>↑ ↓ 选择　Tab 填入</Text>}
+            >
+              <Button
+                compact
+                text={confirmClear() ? "确认清除" : "清除常用"}
+                id="forget-commands"
+                kind="danger"
+                click={clearHistory}
+              />
+            </If>
+            <Button compact iconOnly icon="close" text="关闭建议" click={close} />
+          </View>
+          <If when={!choices().length}>
+            <Text style={{ ...label(), padding: 9 }}>
+              没有匹配的常用命令。只记成功的常用操作，行首加空格可跳过记录。
+            </Text>
+          </If>
+          <Scroll ref={list} smoothWheel style={{ maxHeight: listHeight() }}>
+            <Each of={choices()} key={(v) => v.command}>
+              {(item, i) => (
+                <View
+                  role="button"
+                  testID={"suggest-" + item().command}
+                  onPress={() => {
+                    current().recall = -1;
+                    fillLine(item().command);
+                  }}
+                  style={{
+                    ...row,
+                    height: rowHeight,
+                    borderRadius: 7,
+                    paddingHorizontal: 9,
+                    gap: 10,
+                    cursor: "pointer",
+                    backgroundColor: i() === active() ? c().selected : "transparent",
+                  }}
+                  hoverStyle={{ backgroundColor: c().hover }}
+                >
+                  <Text
+                    numberOfLines={1}
                     style={{
-                      ...row,
-                      height: rowHeight,
-                      borderRadius: 7,
-                      paddingHorizontal: 9,
-                      gap: 10,
-                      cursor: "pointer",
-                      backgroundColor: i() === active() ? c().selected : "transparent",
+                      ...mono,
+                      fontWeight: "600",
+                      fontSize: 13,
+                      minWidth: 88,
+                      maxWidth: "40%",
+                      color: c().accent,
                     }}
-                    hoverStyle={{ backgroundColor: c().hover }}
                   >
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        ...mono,
-                        fontWeight: "600",
-                        fontSize: 13,
-                        minWidth: 88,
-                        maxWidth: "40%",
-                        color: c().accent,
-                      }}
-                    >
-                      {item().command}
-                    </Text>
-                    <Text numberOfLines={1} style={{ ...fill, fontSize: 12, color: c().text }}>
-                      {item().info}
-                    </Text>
-                    {item().uses
-                      ? <Text style={{ fontSize: 11, color: c().muted }}>{item().uses + " 次"}</Text>
-                      : null}
-                    <Icon name="arrow" size={13} color={c().muted} />
-                  </View>
-                )}
-              </Each>
-            </Scroll>
-          </View>
-        )
-        : null}
-      {tip().warning
-        ? (
-          <View testID="shell-warning" style={{ ...row, paddingHorizontal: 15, paddingTop: 10, gap: 7 }}>
-            <Icon name="alert" color={c().danger} size={14} />
-            <Text style={{ ...fill, color: c().danger, fontSize: 12 }}>{tip().warning}</Text>
-          </View>
-        )
-        : null}
+                    {item().command}
+                  </Text>
+                  <Text numberOfLines={1} style={{ ...fill, fontSize: 12, color: c().text }}>
+                    {item().info}
+                  </Text>
+                  <If when={!!item().uses}>
+                    <Text style={{ fontSize: 11, color: c().muted }}>{item().uses + " 次"}</Text>
+                  </If>
+                  <Icon name="arrow" size={13} color={c().muted} />
+                </View>
+              )}
+            </Each>
+          </Scroll>
+        </View>
+      </If>
+      <If when={!!tip().warning}>
+        <View testID="shell-warning" style={{ ...row, paddingHorizontal: 15, paddingTop: 10, gap: 7 }}>
+          <Icon name="alert" color={c().danger} size={14} />
+          <Text style={{ ...fill, color: c().danger, fontSize: 12 }}>{tip().warning}</Text>
+        </View>
+      </If>
       <View style={{ ...row, gap: 9, paddingHorizontal: 14, paddingTop: 11 }}>
         <View
           style={{

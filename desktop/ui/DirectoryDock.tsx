@@ -163,14 +163,14 @@ export function DirectoryDock(p:{id:string}){
     <View style={{...row,height:33,paddingHorizontal:6,gap:4}}>
       <Input testID="directory-path" style={{...input(),...fill,height:26,borderWidth:0,paddingHorizontal:6,backgroundColor:"transparent",fontSize:12}}
         focusStyle={focus()} value={dir()} onChange={({value})=>dir.set(value)} onSubmit={()=>browse(dir())}/>
-      {canBack()?<Button compact text="返回" icon="history" iconOnly click={goBack}/>:null}
+      <If when={canBack()}><Button compact text="返回" icon="history" iconOnly click={goBack}/></If>
       <Button compact text="刷新" icon="reboot" iconOnly click={()=>browse(listedDir()||".")}/>
       <Button compact text="上级" icon="up" iconOnly click={()=>browse(parent(listedDir()||"/"))}/>
       {id?<>
         <Button compact id="dock-download" text="下载选中文件" icon="download" iconOnly click={download}/>
         <Button compact id="dock-upload" text="上传文件" icon="upload" iconOnly click={()=>pick(false)}/>
         <Button compact id="dock-folder" text="上传文件夹" icon="folder" iconOnly click={()=>pick(true)}/>
-        {machine(id)?.protocol==="SSH"?<Button compact text="Git 仓库" icon="branch" iconOnly click={()=>openGit(id)}/>:null}
+        <If when={machine(id)?.protocol==="SSH"}><Button compact text="Git 仓库" icon="branch" iconOnly click={()=>openGit(id)}/></If>
         <Button compact id="full-files" text="更多文件操作" icon="more" iconOnly click={()=>visit("文件",id)}/>
       </>:<Button compact text="复制路径" icon="copy" iconOnly click={()=>action("copy-path",async()=>{
         if(await Clipboard.writeText(currentFile()||listedDir())==="failed")throw Error("无法复制路径");
@@ -178,8 +178,8 @@ export function DirectoryDock(p:{id:string}){
       })}/>}
     </View>
     <Divider/>
-    {id&&transfers()?<TransferStatus/>:null}
-    {listError()?<Text numberOfLines={2} style={{...small(),color:c().danger,padding:6}}>{listError()}</Text>:null}
+    <If when={!!id && transfers() > 0}><TransferStatus/></If>
+    <If when={!!listError()}><Text numberOfLines={2} style={{...small(),color:c().danger,padding:6}}>{listError()}</Text></If>
     <View style={{...fill,flexDirection:"row"}}>
       <View style={{width:Math.round(Math.min(188,Math.max(126,width()*.17))),borderRightWidth:1,borderColor:c().line}}>
         <Folders/>
